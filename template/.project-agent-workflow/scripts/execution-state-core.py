@@ -6538,7 +6538,7 @@ def necessity_current_work(args: argparse.Namespace, *, root: Path | None = None
 # the ephemeral /root is redirected to the persistent operator home; any
 # other environment resolves the same fixed rule against the executing
 # account's own home.
-CONTROL_RECORD_SCHEMA_VERSION = 1
+CONTROL_RECORD_SCHEMA_VERSION = 2
 CONTROL_RECORD_DIRECTORY_NAME = ".project-agent-workflow-control"
 CONTROL_RECORD_GENERATION = "v1"
 CONTROL_RECORD_PERSISTENT_HOME = Path("/home/hatch")
@@ -6546,8 +6546,26 @@ CONTROL_RECORD_KEYS = {
     "schema_version", "record_type", "repository_identity",
     "repository_host", "repository_id", "repository_full_name",
     "update_counter", "registration", "clone_identities", "reservations",
-    "executions", "current_trial", "migrations",
+    "executions", "current_trial", "migrations", "history",
 }
+# The record body and each history unit share one size limit, judged
+# on the canonical bytes actually written: a record the writer
+# accepted is always readable back, and accumulated history moves
+# into new units instead of inflating the body toward the limit.
+CONTROL_RECORD_MAX_BYTES = MAX_BYTES
+# A pending operation's payload is either one event (bounded by the
+# event limit) or a trial genesis state (bounded by the state limit);
+# the larger bound covers both.
+CONTROL_PAYLOAD_MAX_BYTES = EXECUTION_STATE_MAX_BYTES
+CONTROL_HISTORY_KEYS = {"units", "tip_digest"}
+CONTROL_HISTORY_UNIT_KEYS = {
+    "record_type", "sequence", "previous_digest", "reservations",
+    "executions", "unit_digest",
+}
+CONTROL_HISTORY_UNIT_TYPE = "execution-control-history"
+CONTROL_POINTER_NAME = "execution-control-registration.json"
+CONTROL_POINTER_TYPE = "execution-control-registration"
+CONTROL_POINTER_KEYS = {"record_type", "repository_identity", "clone_identity"}
 CONTROL_REGISTRATION_KEYS = {"basis", "at", "origin_observed"}
 CONTROL_CLONE_IDENTITY_KEYS = {"common_dir", "origin_full_name"}
 CONTROL_EXECUTION_KEYS = {
@@ -6560,7 +6578,7 @@ CONTROL_EXECUTION_KEYS = {
 CONTROL_PHYSICAL_KEYS = {"boot_id", "device", "inode"}
 CONTROL_PENDING_KEYS = {
     "operation_id", "kind", "from_event_count", "expected_event_count",
-    "expected_event_chain_digest",
+    "expected_event_chain_digest", "payload_digest",
 }
 CONTROL_ENVIRONMENT_KEYS = {
     "at", "from_boot_id", "to_boot_id", "from_device", "from_inode",
@@ -6578,7 +6596,6 @@ CONTROL_CROSS_CHECK_KEYS = {
 BOOT_ID_RE = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 REPOSITORY_FULL_NAME_RE = re.compile(r"[^/\s]+/[^/\s]+")
-MAX_CONTROL_RECORDS = 64
 
 
 def utc_now_text() -> str:
@@ -6713,6 +6730,18 @@ def control_validate_record(record: Any) -> dict:
         if not isinstance(migration, dict) \
                 or not CONTROL_MIGRATION_KEYS.issubset(migration.keys()):
             raise StateError("execution control record migration is malformed")
+    history = record["history"]
+    cloud_exact(history, CONTROL_HISTORY_KEYS,
+                "execution control record history position")
+    if not isinstance(history["units"], int) \
+            or isinstance(history["units"], bool) or history["units"] < 0:
+        raise StateError("execution control record history position is malformed")
+    if history["units"] == 0:
+        if history["tip_digest"] is not None:
+            raise StateError("execution control record history position is malformed")
+    elif not isinstance(history["tip_digest"], str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", history["tip_digest"]):
+        raise StateError("execution control record history position is malformed")
     if record["current_trial"] is not None and (
             not isinstance(record["current_trial"], str)
             or record["current_trial"] not in record["executions"]):
@@ -6754,34 +6783,182 @@ def control_validate_execution_entry(entry: Any) -> dict:
     return entry
 
 
-def control_scan_records() -> list[tuple[Path, dict]]:
-    directory = control_directory()
-    if not directory.is_dir():
-        return []
-    candidates = sorted(directory.glob("*.json"))
-    if len(candidates) > MAX_CONTROL_RECORDS:
-        raise StateError("too many execution control records")
-    records = []
-    for candidate in candidates:
-        record = control_validate_record(
-            cloud_json(necessity_private_read(candidate)))
-        records.append((candidate, record))
-    return records
+def control_pointer_path(root: Path) -> Path:
+    """The registration pointer inside the clone's Git common directory.
+
+    The dedicated registration writes it; it names the repository
+    identity this clone was registered under, so normal operation
+    finds the repository's one control record directly instead of
+    scanning every repository's record.
+    """
+    common = git_output(root, "rev-parse", "--git-common-dir").decode().strip()
+    return (root / common).resolve() / CONTROL_POINTER_NAME
 
 
-def control_find_record(root: Path) -> tuple[Path, dict] | None:
-    """The control record this clone belongs to, when one is registered."""
-    clone_identity = necessity_common_identity(root)
-    matches = [
-        (path, record) for path, record in control_scan_records()
-        if clone_identity in record["clone_identities"]
-    ]
-    if len(matches) > 1:
-        raise StateError(
-            "this clone is registered in more than one execution control record")
-    if not matches:
+def control_write_pointer(root: Path, identity: str) -> None:
+    pointer = {
+        "record_type": CONTROL_POINTER_TYPE,
+        "repository_identity": identity,
+        "clone_identity": necessity_common_identity(root),
+    }
+    path = control_pointer_path(root)
+    if path.exists():
+        existing = cloud_json(necessity_private_read(path))
+        if existing != pointer:
+            raise StateError(
+                "the clone's control registration pointer names a "
+                "different repository")
+        return
+    atomic_write_private_bytes(path, necessity_bytes(pointer), create_new=True)
+
+
+def control_read_pointer(root: Path) -> dict | None:
+    path = control_pointer_path(root)
+    if not path.exists():
         return None
-    return matches[0]
+    if path.is_symlink() or not path.is_file():
+        raise StateError(
+            "the clone's control registration pointer is not a regular file")
+    pointer = cloud_json(necessity_private_read(path))
+    cloud_exact(pointer, CONTROL_POINTER_KEYS,
+                "execution control registration pointer")
+    if pointer["record_type"] != CONTROL_POINTER_TYPE:
+        raise StateError("the clone's control registration pointer does not match")
+    if pointer["clone_identity"] != necessity_common_identity(root):
+        raise StateError(
+            "the clone's control registration pointer names another clone")
+    return pointer
+
+
+def control_history_directory(stem: Path) -> Path:
+    return Path(str(stem) + ".history")
+
+
+def control_history_unit_path(stem: Path, sequence: int) -> Path:
+    return control_history_directory(stem) / f"{sequence:08d}.json"
+
+
+def control_validate_history_unit(unit: Any, *, sequence: int,
+                                  previous_digest: str | None) -> dict:
+    cloud_exact(unit, CONTROL_HISTORY_UNIT_KEYS, "execution control history unit")
+    if unit["record_type"] != CONTROL_HISTORY_UNIT_TYPE \
+            or unit["sequence"] != sequence \
+            or unit["previous_digest"] != previous_digest:
+        raise StateError("execution control history unit does not continue the chain")
+    body = {key: unit[key] for key in unit if key != "unit_digest"}
+    if canonical_digest(body) != unit["unit_digest"]:
+        raise StateError("execution control history unit digest does not match")
+    if not isinstance(unit["reservations"], dict) \
+            or not isinstance(unit["executions"], dict):
+        raise StateError("execution control history unit sections are malformed")
+    for reservation in unit["reservations"].values():
+        cloud_exact(reservation, TRIAL_REGISTRY_ENTRY_KEYS,
+                    "execution control history reservation")
+        if not reservation["closed"]:
+            raise StateError("execution control history holds an unclosed reservation")
+    for entry in unit["executions"].values():
+        control_validate_execution_entry(entry)
+        if not entry["closed"]:
+            raise StateError("execution control history holds an unclosed execution")
+    return unit
+
+
+def control_read_history(stem: Path, body: dict) -> tuple[dict, dict]:
+    """Load and verify the record's history units in chain order and
+    return the (reservations, executions) they hold."""
+    history = body["history"]
+    reservations: dict = {}
+    executions: dict = {}
+    previous = None
+    for sequence in range(1, history["units"] + 1):
+        unit_path = control_history_unit_path(stem, sequence)
+        if not unit_path.is_file():
+            raise StateError("execution control history unit is missing")
+        unit = control_validate_history_unit(
+            cloud_json(necessity_private_read(unit_path, CONTROL_RECORD_MAX_BYTES)),
+            sequence=sequence, previous_digest=previous)
+        for key, value in unit["reservations"].items():
+            if key in reservations:
+                raise StateError(
+                    "execution control history repeats a reservation")
+            reservations[key] = value
+        for key, value in unit["executions"].items():
+            if key in executions:
+                raise StateError("execution control history repeats an execution")
+            executions[key] = value
+        previous = unit["unit_digest"]
+    if previous != history["tip_digest"]:
+        raise StateError(
+            "execution control history tip does not match the record body")
+    return reservations, executions
+
+
+def control_read_body(path: Path) -> dict:
+    """Read and validate one control record body, without its history.
+
+    The dedicated reader enforces the same size limit the writer
+    enforces, so a body is never readable at one size and writable at
+    another.
+    """
+    return control_validate_record(
+        cloud_json(necessity_private_read(path, CONTROL_RECORD_MAX_BYTES)))
+
+
+def control_read_record_file(path: Path) -> dict:
+    """The logical control record held at a known body path: the body
+    merged with its verified history, so callers see every reservation
+    and execution the record has ever confirmed."""
+    body = control_read_body(path)
+    history_reservations, history_executions = control_read_history(
+        path.with_suffix(""), body)
+    record = dict(body)
+    reservations = dict(history_reservations)
+    for key, value in body["reservations"].items():
+        if key in reservations:
+            raise StateError(
+                "execution control record holds a reservation in both "
+                "its body and its history")
+        reservations[key] = value
+    executions = dict(history_executions)
+    for key, value in body["executions"].items():
+        if key in executions:
+            raise StateError(
+                "execution control record holds an execution in both "
+                "its body and its history")
+        executions[key] = value
+    record["reservations"] = reservations
+    record["executions"] = executions
+    return record
+
+
+def control_find_record(root: Path, *, for_registration: bool = False
+                        ) -> tuple[Path, dict] | None:
+    """The control record this clone belongs to, when one is registered.
+
+    The registration pointer names the record directly; no other
+    repository's record is read. A pointer whose record is gone is a
+    stop for normal operation — a lost record is never read as an
+    unregistered repository — while the dedicated registration and the
+    formal migration pass for_registration to re-register after such
+    a loss.
+    """
+    pointer = control_read_pointer(root)
+    if pointer is None:
+        return None
+    path = control_record_stem(
+        pointer["repository_identity"]).with_suffix(".json")
+    if not path.is_file():
+        if for_registration:
+            return None
+        raise StateError(
+            "the clone's control registration names a missing execution "
+            "control record")
+    record = control_read_record_file(path)
+    if necessity_common_identity(root) not in record["clone_identities"]:
+        raise StateError(
+            "the clone is not mapped in the execution control record "
+            "its registration names")
+    return path, record
 
 
 def control_read_record(root: Path) -> tuple[Path, dict]:
@@ -6789,8 +6966,10 @@ def control_read_record(root: Path) -> tuple[Path, dict]:
 
     A missing record stops normal operation: the initial registration
     and the formal migration are the only ways a record comes into
-    existence. The record's repository binding is cross-checked against
-    the clone's current origin whenever the clone has one.
+    existence. The record's repository binding is cross-checked
+    against the clone's current origin, and an origin the record
+    registered but the clone no longer presents stops the read
+    instead of skipping the check.
     """
     found = control_find_record(root)
     if found is None:
@@ -6803,13 +6982,149 @@ def control_read_record(root: Path) -> tuple[Path, dict]:
             record["repository_host"], record["repository_full_name"]):
         raise StateError(
             "the clone origin does not match the execution control record")
+    clone = record["clone_identities"].get(necessity_common_identity(root))
+    if clone is None:
+        raise StateError(
+            "the clone is not registered in the execution control record")
+    if binding is None and clone["origin_full_name"] is not None:
+        raise StateError(
+            "the clone origin cannot be read, so the execution control "
+            "record cannot be confirmed for this clone")
     return path, record
 
 
 def control_write_record(path: Path, record: dict) -> None:
-    record["update_counter"] += 1
+    """Persist a logical control record, splitting closed history out.
+
+    The body on disk holds only the live sections: the unclosed
+    reservation and execution, the current trial, the migrations and
+    the clone map. Closed reservations and executions move into the
+    next history unit, which is written before the body that first
+    references it, so the body's replacement stays the operation's
+    single commit point. The history position the caller based its
+    change on must still be the position on disk, and a body is never
+    written larger than the limit the reader enforces.
+    """
     control_validate_record(record)
-    atomic_write_private_bytes(path, necessity_bytes(record), create_new=False)
+    stem = path.with_suffix("")
+    if path.is_file():
+        current_body = control_read_body(path)
+        archived_reservations, archived_executions = control_read_history(
+            stem, current_body)
+        if record["history"] != current_body["history"]:
+            raise StateError(
+                "the execution control record history moved under "
+                "this operation")
+        for key, value in archived_reservations.items():
+            if key in record["reservations"] \
+                    and record["reservations"][key] != value:
+                raise StateError(
+                    "the execution control record history disagrees "
+                    "with this operation")
+        for key, value in archived_executions.items():
+            if key in record["executions"] \
+                    and record["executions"][key] != value:
+                raise StateError(
+                    "the execution control record history disagrees "
+                    "with this operation")
+    else:
+        if record["history"] != {"units": 0, "tip_digest": None}:
+            raise StateError(
+                "a new execution control record cannot claim existing history")
+        history_directory = control_history_directory(stem)
+        if history_directory.is_dir() and any(history_directory.iterdir()):
+            raise StateError(
+                "execution control history units remain without their "
+                "record body; the record is incomplete, not absent")
+        archived_reservations, archived_executions = {}, {}
+    new_reservations = {
+        key: value for key, value in record["reservations"].items()
+        if key not in archived_reservations and value["closed"]}
+    new_executions = {
+        key: value for key, value in record["executions"].items()
+        if key not in archived_executions and value["closed"]}
+    history = dict(record["history"])
+    if new_reservations or new_executions:
+        sequence = history["units"] + 1
+        unit = {
+            "record_type": CONTROL_HISTORY_UNIT_TYPE,
+            "sequence": sequence,
+            "previous_digest": history["tip_digest"],
+            "reservations": new_reservations,
+            "executions": new_executions,
+        }
+        unit["unit_digest"] = canonical_digest(unit)
+        unit_bytes = necessity_bytes(unit)
+        if len(unit_bytes) > CONTROL_RECORD_MAX_BYTES:
+            raise StateError(
+                "an execution control history unit exceeds the size limit")
+        control_require_directory(control_history_directory(stem))
+        atomic_write_private_bytes(
+            control_history_unit_path(stem, sequence), unit_bytes,
+            create_new=True)
+        history = {"units": sequence, "tip_digest": unit["unit_digest"]}
+    body = dict(record)
+    body["reservations"] = {
+        key: value for key, value in record["reservations"].items()
+        if key not in archived_reservations and not value["closed"]}
+    body["executions"] = {
+        key: value for key, value in record["executions"].items()
+        if key not in archived_executions and not value["closed"]}
+    body["history"] = history
+    body["update_counter"] = record["update_counter"] + 1
+    control_validate_record(body)
+    raw = necessity_bytes(body)
+    if len(raw) > CONTROL_RECORD_MAX_BYTES:
+        raise StateError(
+            "the execution control record body exceeds the size limit; "
+            "the write is refused before it can become unreadable")
+    atomic_write_private_bytes(path, raw, create_new=False)
+    record["history"] = history
+    record["update_counter"] = body["update_counter"]
+
+
+def control_pending_payload_path(record_path: Path, operation_id: str) -> Path:
+    """The immutable payload file a pending operation fixed before its
+    marker: the verified bytes the operation will install, held beside
+    the record body and named from the operation identity alone."""
+    stem = record_path.with_suffix("")
+    return Path(str(stem) + ".pending-" + digest(operation_id).removeprefix("sha256:"))
+
+
+def control_write_pending_payload(record_path: Path, operation_id: str,
+                                  payload: bytes) -> str:
+    """Fix a pending operation's payload before its marker is recorded.
+
+    The file is created once and never rewritten: a retry of the same
+    operation finds the identical bytes already fixed, and different
+    bytes under the same operation identity stop the operation.
+    Returns the payload digest the marker records.
+    """
+    path = control_pending_payload_path(record_path, operation_id)
+    if path.exists():
+        if path.is_symlink() or not path.is_file():
+            raise StateError("the pending operation payload is not a regular file")
+        existing = necessity_private_read(path, CONTROL_PAYLOAD_MAX_BYTES)
+        if digest(existing) != digest(payload):
+            raise StateError(
+                "a different payload is already fixed for this operation")
+        return digest(payload)
+    atomic_write_private_bytes(path, payload, create_new=True)
+    return digest(payload)
+
+
+def control_read_pending_payload(record_path: Path, pending: dict) -> bytes:
+    path = control_pending_payload_path(record_path, pending["operation_id"])
+    if not path.is_file() or path.is_symlink():
+        raise StateError("the pending operation payload is missing")
+    payload = necessity_private_read(path, CONTROL_PAYLOAD_MAX_BYTES)
+    if digest(payload) != pending["payload_digest"]:
+        raise StateError("the pending operation payload does not match its marker")
+    return payload
+
+
+def control_delete_pending_payload(record_path: Path, operation_id: str) -> None:
+    control_pending_payload_path(record_path, operation_id).unlink(missing_ok=True)
 
 
 TRIAL_SCHEMA_VERSION = 9
@@ -7655,7 +7970,7 @@ def trial_write_registry(root: Path, registry: dict[str, Any]) -> None:
 
 
 def trial_reserve_approval(root: Path, approval_id: str, *, run_id: str, state_path: str,
-                           genesis_digest: str) -> None:
+                           genesis_digest: str, start_payload: bytes | None = None) -> None:
     path, record = control_read_record(root)
     control_refuse_prepared_migration(record)
     if run_id in record["executions"]:
@@ -7665,6 +7980,24 @@ def trial_reserve_approval(root: Path, approval_id: str, *, run_id: str, state_p
         raise StateError("trial approval identity is already consumed; trial slots never reopen")
     if any(not entry["closed"] for entry in record["reservations"].values()):
         raise StateError("another delegated-write trial remains active")
+    pending = None
+    if start_payload is not None:
+        # The start's fixed content is saved before the marker that
+        # references it: an interruption after the reservation then
+        # leaves a designated start-pending state whose completion
+        # re-runs trial-init against the saved genesis, never an
+        # unrecoverable half-registered execution.
+        operation_id = "trial-start:" + run_id
+        payload_digest = control_write_pending_payload(
+            path, operation_id, start_payload)
+        pending = {
+            "operation_id": operation_id,
+            "kind": "trial_start",
+            "from_event_count": 0,
+            "expected_event_count": 0,
+            "expected_event_chain_digest": genesis_digest,
+            "payload_digest": payload_digest,
+        }
     record["reservations"][approval_id] = {"run_id": run_id, "state_path": state_path,
                                            "genesis_digest": genesis_digest, "closed": False}
     record["executions"][run_id] = {
@@ -7682,7 +8015,7 @@ def trial_reserve_approval(root: Path, approval_id: str, *, run_id: str, state_p
         "closed": False,
         "accepted_commit": None,
         "physical": None,
-        "pending_operation": None,
+        "pending_operation": pending,
         "environment_history": [],
     }
     record["current_trial"] = run_id
@@ -7726,7 +8059,11 @@ def control_confirm_trial_genesis(root: Path, state: dict[str, Any], *,
     }
     entry["event_count"] = state["journal"]["event_count"]
     entry["event_chain_digest"] = state["event_chain_digest"]
+    pending = entry["pending_operation"]
+    entry["pending_operation"] = None
     control_write_record(path, record)
+    if pending is not None:
+        control_delete_pending_payload(path, pending["operation_id"])
 
 
 def control_sync_execution(record: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
@@ -7743,6 +8080,43 @@ def control_sync_execution(record: dict[str, Any], state: dict[str, Any]) -> dic
     entry["accepted_commit"] = work["accepted_commit"]
     entry["closed"] = trial_terminal(state)
     return entry
+
+
+def control_close_terminal_reservation(record: dict[str, Any],
+                                       state: dict[str, Any]) -> None:
+    """Close a terminal trial's reservation inside the same commit.
+
+    The reservation's closure is derived from the replayed state the
+    commit is confirming — never from the request that happened to
+    trigger it — and lands in the same record write as the confirmed
+    position, so no separate closing write can be lost between the
+    terminal event and the closure. The dedicated recovery operation
+    remains only for interruptions left by the earlier two-write
+    form.
+    """
+    if not trial_terminal(state):
+        return
+    reservation = record["reservations"].get(state["trial"]["approval_id"])
+    if reservation is not None:
+        reservation["closed"] = True
+    if record["current_trial"] == state["run_id"]:
+        record["current_trial"] = None
+
+
+def control_accepted_run(root: Path, accepted_commit: str) -> str | None:
+    """The run whose confirmed acceptance binds this commit, if any.
+
+    The binding is read from the control record — the body's live
+    execution and the archived history alike — never from a closed
+    trial's state file, whose claim the record has not confirmed.
+    """
+    _path, record = control_read_record(root)
+    matches = [run_id for run_id, entry in record["executions"].items()
+               if entry["accepted_commit"] == accepted_commit]
+    if len(matches) > 1:
+        raise StateError(
+            "more than one trial execution binds the accepted commit")
+    return matches[0] if matches else None
 
 
 def trial_publish(path: Path, state: dict[str, Any]) -> None:
@@ -7934,6 +8308,102 @@ def trial_new_event(state: dict[str, Any], args: argparse.Namespace, kind: str,
     return event
 
 
+def trial_complete_pending_start(args: argparse.Namespace, *, root: Path, path: Path,
+                                 binding: dict, record_path: Path, record: dict) -> None:
+    """Complete a trial start interrupted after its reservation.
+
+    The start's genesis was fixed as the pending operation's payload
+    before the reservation was recorded, so the interrupted start is a
+    designated state with exactly one recovery: this re-run of
+    trial-init. The saved genesis is verified against the freshly
+    derived admission binding and the reservation, whichever of the
+    journal and the published state the interruption never wrote is
+    recreated from the saved genesis, and the ordinary genesis
+    confirmation then fixes the position. No event is appended and
+    the approval is never re-reserved.
+    """
+    entry = record["executions"][args.run_id]
+    pending = entry["pending_operation"]
+    reservation = record["reservations"].get(binding["approval_id"])
+    if (reservation is None or reservation["run_id"] != args.run_id
+            or reservation["state_path"] != str(path)
+            or entry["approval_id"] != binding["approval_id"]
+            or entry["state_path"] != str(path)):
+        raise StateError("the pending trial start does not bind this trial")
+    payload = control_read_pending_payload(record_path, pending)
+    saved = cloud_json(payload)
+    if not isinstance(saved, dict) or saved.get("schema_version") != TRIAL_SCHEMA_VERSION:
+        raise StateError("the pending trial start payload is not a trial state")
+    journal = path.with_name(path.name + ".events.jsonl")
+    if (saved["run_id"] != args.run_id or saved["trial"] != binding
+            or saved["genesis_digest"] != pending["expected_event_chain_digest"]
+            or saved["genesis_digest"] != reservation["genesis_digest"]
+            or saved["journal"]["path"] != str(journal)
+            or saved["journal"]["event_count"] != 0):
+        raise StateError("the pending trial start payload does not bind this trial")
+    index_path = necessity_index(root)
+    registry_path = trial_registry_path(root)
+    with with_lock(registry_path) as registry_lock, with_lock(index_path) as index_lock, \
+            with_lock(path) as state_lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(index_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
+        record_path, record = control_read_record(root)
+        entry = record["executions"].get(args.run_id)
+        if entry is None or entry["pending_operation"] != pending:
+            raise StateError("the pending trial start changed during its completion")
+        if journal.exists() or journal.is_symlink():
+            if journal.is_symlink() or not journal.is_file():
+                raise StateError("the interrupted trial journal is not a regular file")
+            with open(journal, "rb") as handle:
+                header_raw = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
+            header = cloud_json(header_raw)
+            genesis = header.get("genesis") if isinstance(header, dict) else None
+            if not isinstance(genesis, dict) \
+                    or genesis.get("genesis_digest") != saved["genesis_digest"]:
+                raise StateError(
+                    "the interrupted trial journal does not bind the pending start")
+            if path.exists() or path.is_symlink():
+                stored = cloud_json(necessity_private_read(path))
+                state, _evidence = trial_read_state(path, stored)
+            else:
+                state, _evidence = trial_read_state(path, genesis)
+                atomic_write_private_bytes(
+                    path, necessity_bytes(state), create_new=True)
+        else:
+            if path.exists() or path.is_symlink():
+                raise StateError(
+                    "the trial state exists without its journal; the "
+                    "interrupted start cannot be completed")
+            state = saved
+            reject_symlink_ancestors(journal, include_target=True)
+            journal.parent.mkdir(parents=True, exist_ok=True)
+            records = journal.with_name(journal.name + ".records")
+            records.mkdir(mode=0o700)
+            descriptor = os.open(
+                journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+                | os.O_NOFOLLOW, 0o600)
+            try:
+                metadata = os.fstat(descriptor)
+                state["journal"].update(
+                    {"device": metadata.st_dev, "inode": metadata.st_ino})
+                header_raw = necessity_bytes({
+                    "record_type": "delegated_write_trial_journal",
+                    "genesis": state})
+                if len(header_raw) > NECESSITY_EVENT_MAX_BYTES:
+                    raise StateError("trial genesis exceeds its individual bound")
+                with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                    handle.write(header_raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            finally:
+                os.close(descriptor)
+            atomic_write_private_bytes(
+                path, necessity_bytes(state), create_new=True)
+        control_confirm_trial_genesis(
+            root, state, header_raw=header_raw, journal_info=os.stat(journal))
+
+
 def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
     root = repository_root() if root is None else root
     if not ID_RE.fullmatch(args.run_id):
@@ -7943,13 +8413,7 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
     if policy["value"]["policy_version"] != NECESSITY_POLICY_VERSION_2:
         raise StateError("delegated-write trial admission requires the adopted necessity-2 policy")
     necessity_verify_control(policy, root=root)
-    trial_require_no_active_reservation(root=root)
     index_path = necessity_index(root)
-    if index_path.exists():
-        pointer = necessity_pointer(root)
-        previous = read_state(Path(pointer["state_path"]))
-        if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION and previous["state"] != "accepted":
-            raise StateError("complete the current parent-direct execution before admitting a trial")
     match = TRIAL_ACCEPTANCE_PATH_RE.fullmatch(args.acceptance_record)
     if not match:
         raise StateError("trial acceptance record must live under docs/agent/delegated-write-trials/")
@@ -7993,6 +8457,26 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
         "profile_config_digest": record["profile_config_digest"],
         "validation_route": record["validation_route"],
     }
+    # A start interrupted after its reservation is a designated
+    # pending state, and re-running trial-init with the same admission
+    # is its only recovery: the saved genesis is verified against this
+    # call's freshly derived binding and the files on disk, and the
+    # start is completed without re-reserving the approval.
+    record_path, control_record = control_read_record(root)
+    existing_entry = control_record["executions"].get(args.run_id)
+    if existing_entry is not None \
+            and existing_entry["pending_operation"] is not None \
+            and existing_entry["pending_operation"]["kind"] == "trial_start":
+        trial_complete_pending_start(
+            args, root=root, path=path, binding=binding,
+            record_path=record_path, record=control_record)
+        return
+    trial_require_no_active_reservation(root=root)
+    if index_path.exists():
+        pointer = necessity_pointer(root)
+        previous = read_state(Path(pointer["state_path"]))
+        if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION and previous["state"] != "accepted":
+            raise StateError("complete the current parent-direct execution before admitting a trial")
     state = {"schema_version": TRIAL_SCHEMA_VERSION, "run_id": args.run_id, "state": "active",
              "work_reference": record["work_reference"], "source_head": args.source_head,
              "implementation_mode": "candidate", "execution_policy": policy, "trial": binding,
@@ -8029,7 +8513,8 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
         if path.exists() or path.is_symlink() or journal.exists() or journal.is_symlink():
             raise StateError("delegated-write trial destination already exists")
         trial_reserve_approval(root, binding["approval_id"], run_id=args.run_id,
-                               state_path=str(path), genesis_digest=state["genesis_digest"])
+                               state_path=str(path), genesis_digest=state["genesis_digest"],
+                               start_payload=necessity_bytes(state))
         reject_symlink_ancestors(journal, include_target=True)
         journal.parent.mkdir(parents=True, exist_ok=True)
         records = journal.with_name(journal.name + ".records")
@@ -8142,6 +8627,10 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 "trial execution is not registered in the execution control record")
         pending = entry["pending_operation"]
         resume_event = None
+        if pending is not None and pending["kind"] == "trial_start":
+            raise StateError(
+                "the trial start is still pending; complete it by "
+                "re-running trial-init with the same admission")
         if pending is None:
             state, _evidence = trial_read_state(path, stored, root=root,
                                                 confirm_environment=True)
@@ -8159,11 +8648,44 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
         if args.run_id != state["run_id"]:
             raise StateError("trial run identity mismatch")
         if pending is not None:
+            # Only the pending operation itself may proceed, and only
+            # as the operation the record fixed: the saved payload is
+            # the operation's verified content, and a request naming
+            # the same operation with different content is refused
+            # rather than resolved against the new request.
+            if args.event_id != pending["operation_id"] \
+                    or args.event_type != pending["kind"]:
+                raise StateError(
+                    "a different operation is requested while a trial "
+                    "append is pending; only the pending operation "
+                    "itself may be retried")
+            payload = control_read_pending_payload(record_path, pending)
+            saved_event = cloud_json(payload)
+            if (not isinstance(saved_event, dict)
+                    or saved_event.get("event_id") != pending["operation_id"]
+                    or saved_event.get("event_type") != pending["kind"]
+                    or saved_event.get("sequence")
+                    != pending["from_event_count"] + 1):
+                raise StateError(
+                    "the pending operation payload does not bind the "
+                    "pending operation")
             landed = (
                 state["journal"]["event_count"] == pending["expected_event_count"]
                 and state["event_chain_digest"]
                 == pending["expected_event_chain_digest"])
             if landed:
+                # The append already landed; the saved payload must be
+                # the very event the journal carries, which its
+                # retained per-event record file proves.
+                journal = Path(state["journal"]["path"])
+                index = journal.with_name(journal.name + ".records") / (
+                    digest(pending["operation_id"]).removeprefix("sha256:") + ".json")
+                if not index.is_file() or index.is_symlink() \
+                        or necessity_private_read(
+                            index, NECESSITY_EVENT_MAX_BYTES) != payload:
+                    raise StateError(
+                        "the landed trial event does not match the "
+                        "pending operation payload")
                 # The replay alone does not judge the journal's
                 # physical identity: confirm it against the retained
                 # physical identity before the confirmed position
@@ -8175,30 +8697,28 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                     fix_environment=True)
                 entry = control_sync_execution(record, state)
                 entry["pending_operation"] = None
+                control_close_terminal_reservation(record, state)
                 control_write_record(record_path, record)
-                work = state["current_work"]
-                if (state["state"] == "accepted" and work["accepted_commit"] is not None) or (
-                        work["closed"] is not None
-                        and work["closed"]["evidence"]["outcome"] == "rejected"):
-                    trial_close_reservation(root, state["trial"]["approval_id"])
-                if args.event_id == pending["operation_id"]:
-                    return
-                state, _evidence = trial_read_state(path, stored, root=root,
-                                                    confirm_environment=True)
+                control_delete_pending_payload(
+                    record_path, pending["operation_id"])
+                return
             elif state["journal"]["event_count"] == pending["from_event_count"]:
-                journal = Path(state["journal"]["path"])
-                index = journal.with_name(journal.name + ".records") / (
-                    digest(pending["operation_id"]).removeprefix("sha256:") + ".json")
-                if index.exists() and not index.is_symlink():
-                    candidate_event = cloud_json(necessity_private_read(
-                        index, NECESSITY_EVENT_MAX_BYTES))
-                    if (candidate_event.get("event_id") == pending["operation_id"]
-                            and candidate_event.get("event_type") == pending["kind"]
-                            and candidate_event.get("sequence")
-                            == pending["from_event_count"] + 1
-                            and candidate_event.get("previous_event_digest")
-                            == state["event_chain_digest"]):
-                        resume_event = candidate_event
+                if saved_event.get("previous_event_digest") \
+                        != state["event_chain_digest"]:
+                    raise StateError(
+                        "the pending operation payload does not continue "
+                        "the trial journal")
+                request_evidence = cloud_json(necessity_private_read(
+                    necessity_private_destination(
+                        str(Path(args.evidence_file).absolute()),
+                        "trial event evidence")))
+                if request_evidence != saved_event.get("evidence") \
+                        or (getattr(args, "target_digest", "") or "") \
+                        != saved_event.get("target_digest"):
+                    raise StateError(
+                        "the retried operation carries different content "
+                        "from the pending operation")
+                resume_event = saved_event
                 # The pending marker stays in the control record
                 # until the resumed append below has landed and the
                 # entry has been synced: it is the only designation
@@ -8386,31 +8906,34 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             "from_event_count": state["journal"]["event_count"],
             "expected_event_count": state["journal"]["event_count"] + 1,
             "expected_event_chain_digest": preview["event_chain_digest"],
+            "payload_digest": control_write_pending_payload(
+                record_path, event["event_id"], necessity_bytes(event)),
         }
         control_write_record(record_path, record)
         folded = trial_append(path, state, event, root=root)
         record_path, record = control_read_record(root)
         entry = control_sync_execution(record, folded)
         entry["pending_operation"] = None
+        control_close_terminal_reservation(record, folded)
         control_write_record(record_path, record)
-        if args.event_type == "implementation_accepted" or (
-                args.event_type == "delegated_attempt_closed"
-                and evidence.get("outcome") == "rejected"):
-            trial_close_reservation(root, state["trial"]["approval_id"])
+        control_delete_pending_payload(record_path, event["event_id"])
 
 
 def trial_recover_reservation(args: argparse.Namespace, *, root: Path | None = None) -> None:
     """Resume only the reservation closure of a trial whose terminal
     outcome is already recorded.
 
-    Recording acceptance (or a rejected closure) appends the event and
-    then closes the registry reservation as a separate step; an
-    interruption between the two leaves an accepted state whose
-    reservation still blocks every other start, and the fold refuses
-    any further event on a closed trial. This operation re-binds the
-    retained journal to the registry entry and closes the reservation
-    alone: it appends no event and repeats no candidate or commit
-    work, and it is idempotent once the entry is closed."""
+    Appends now close the reservation in the same record commit that
+    confirms the terminal position, so this operation remains for
+    interruptions left by the earlier two-write form, where recording
+    acceptance (or a rejected closure) appended the event and closed
+    the registry reservation as a separate step: an interruption
+    between the two leaves an accepted state whose reservation still
+    blocks every other start, and the fold refuses any further event
+    on a closed trial. This operation re-binds the retained journal
+    to the registry entry and closes the reservation alone: it
+    appends no event and repeats no candidate or commit work, and it
+    is idempotent once the entry is closed."""
     root = repository_root() if root is None else root
     path = necessity_private_destination(str(Path(args.state).absolute()), "delegated-write trial state")
     stored = cloud_json(necessity_private_read(path))
@@ -8473,6 +8996,7 @@ def control_new_record(root: Path, *, identity: str, host: str, repository_id: i
         "executions": {},
         "current_trial": None,
         "migrations": [],
+        "history": {"units": 0, "tip_digest": None},
     }
 
 
@@ -8513,8 +9037,7 @@ def execution_control_init(args: argparse.Namespace) -> None:
         clone_id, mapping = control_clone_mapping(
             root, origin_observed=binding is not None, full_name=full_name)
         if record_file.exists():
-            record = control_validate_record(
-                cloud_json(necessity_private_read(record_file)))
+            record = control_read_record_file(record_file)
             if (record["repository_identity"] != identity
                     or record["repository_host"] != host
                     or record["repository_id"] != args.repository_id
@@ -8523,6 +9046,7 @@ def execution_control_init(args: argparse.Namespace) -> None:
                     "an execution control record with a different repository "
                     "binding already exists")
             if clone_id in record["clone_identities"]:
+                control_write_pointer(root, identity)
                 print(json.dumps({
                     "schema_version": 1,
                     "record_type": "execution_control_registration",
@@ -8534,6 +9058,7 @@ def execution_control_init(args: argparse.Namespace) -> None:
                 return
             record["clone_identities"][clone_id] = mapping
             control_write_record(record_file, record)
+            control_write_pointer(root, identity)
             print(json.dumps({
                 "schema_version": 1,
                 "record_type": "execution_control_registration",
@@ -8543,7 +9068,7 @@ def execution_control_init(args: argparse.Namespace) -> None:
                 "already_registered": False,
             }, sort_keys=True, separators=(",", ":")))
             return
-        if control_find_record(root) is not None:
+        if control_find_record(root, for_registration=True) is not None:
             raise StateError(
                 "this clone is already registered in another execution "
                 "control record")
@@ -8564,9 +9089,8 @@ def execution_control_init(args: argparse.Namespace) -> None:
             root, identity=identity, host=host,
             repository_id=args.repository_id, full_name=full_name,
             basis=args.basis, origin_observed=binding is not None)
-        control_validate_record(record)
-        atomic_write_private_bytes(
-            record_file, necessity_bytes(record), create_new=True)
+        control_write_record(record_file, record)
+        control_write_pointer(root, identity)
         print(json.dumps({
             "schema_version": 1,
             "record_type": "execution_control_registration",
@@ -8750,8 +9274,7 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
         if record_file.exists():
-            record = control_validate_record(
-                cloud_json(necessity_private_read(record_file)))
+            record = control_read_record_file(record_file)
             if record["repository_identity"] != identity:
                 raise StateError(
                     "an execution control record with a different repository "
@@ -8767,6 +9290,7 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
             existing = record["executions"].get(args.run_id)
             if existing is not None:
                 if migration is not None and migration["stage"] == "completed":
+                    control_write_pointer(root, identity)
                     print(json.dumps({
                         "schema_version": 1,
                         "record_type": "execution_control_migration",
@@ -8820,8 +9344,9 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 }
                 record["migrations"].append(migration)
                 control_write_record(record_file, record)
+                control_write_pointer(root, identity)
         else:
-            if control_find_record(root) is not None:
+            if control_find_record(root, for_registration=True) is not None:
                 raise StateError(
                     "this clone is already registered in another execution "
                     "control record")
@@ -8842,9 +9367,12 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 "confirmed": None,
             }
             record["migrations"].append(migration)
-            control_validate_record(record)
-            atomic_write_private_bytes(
-                record_file, necessity_bytes(record), create_new=True)
+            control_write_record(record_file, record)
+            # The pointer is written with the prepared record, not
+            # only at completion: a migration that stops midway leaves
+            # a record normal operation must find and refuse against,
+            # not a record it cannot see at all.
+            control_write_pointer(root, identity)
         # Carry the legacy registry's closed history into the control
         # record before the migration completes: each consumed
         # approval keeps its reservation, and each closed trial keeps
@@ -8980,6 +9508,7 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
             "cross_check_digest": cross_digest,
         }
         control_write_record(record_file, record)
+        control_write_pointer(root, identity)
     state_after, _evidence = trial_read_state(
         path, stored, root=root, confirm_environment=True)
     if state_after["journal"]["event_count"] != state["journal"]["event_count"]:
