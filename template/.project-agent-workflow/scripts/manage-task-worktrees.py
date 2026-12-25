@@ -1959,12 +1959,16 @@ def _trial_control_record_path(target: Path) -> Path | None:
 def _trial_applies_to_publication(record_path: Path, accepted_commit: str) -> bool | None:
     """Whether trial enforcement can apply to this publication.
 
-    Returns False only when the control record plainly holds no
-    reservation that can bind it: no reservations at all, or every
-    reservation closed and none of them the trial that accepted this
-    commit. Returns None when the record or a closed trial's recorded
-    state cannot be read plainly, leaving the decision to the
-    controller path, which re-reads both under its own locks.
+    Returns False only when the control record plainly holds nothing
+    that can bind this publication: no unclosed reservation, no
+    migration still in its prepared stage, and no trial — live in the
+    body or archived in its history — that accepted this commit. The
+    accepted binding is read from the record itself, never from a
+    closed trial's state file, whose claim the record has not
+    confirmed. A prepared migration holds the record in transition,
+    so it defers like anything else that cannot be read plainly:
+    returns None and leaves the decision to the controller path,
+    which re-reads the record under its own locks.
     """
     if not record_path.exists():
         return None
@@ -1974,21 +1978,43 @@ def _trial_applies_to_publication(record_path: Path, accepted_commit: str) -> bo
         return None
     if not isinstance(registry, dict) or not isinstance(registry.get("reservations"), dict):
         return None
+    migrations = registry.get("migrations")
+    if migrations is not None:
+        if not isinstance(migrations, list):
+            return None
+        if any(isinstance(item, dict) and item.get("stage") == "prepared"
+               for item in migrations):
+            return None
     for entry in registry["reservations"].values():
         if not isinstance(entry, dict) or not isinstance(entry.get("closed"), bool):
             return None
         if not entry["closed"]:
             return True
-        state_path = entry.get("state_path")
-        if not isinstance(state_path, str):
-            return None
-        try:
-            stored = json.loads(Path(state_path).read_bytes())
-            accepted = stored["current_work"]["accepted_commit"]
-        except (OSError, ValueError, UnicodeError, KeyError, TypeError):
-            return None
-        if accepted == accepted_commit:
-            return True
+    executions = registry.get("executions")
+    if executions is not None and not isinstance(executions, dict):
+        return None
+    if isinstance(executions, dict) and any(
+            isinstance(entry, dict)
+            and entry.get("accepted_commit") == accepted_commit
+            for entry in executions.values()):
+        return True
+    history = registry.get("history")
+    if isinstance(history, dict) and isinstance(history.get("units"), int) \
+            and history["units"] > 0:
+        history_directory = record_path.with_suffix(".history")
+        for sequence in range(1, history["units"] + 1):
+            try:
+                unit = json.loads(
+                    (history_directory / f"{sequence:08d}.json").read_bytes())
+            except (OSError, ValueError, UnicodeError):
+                return None
+            if not isinstance(unit, dict) \
+                    or not isinstance(unit.get("executions"), dict):
+                return None
+            if any(isinstance(entry, dict)
+                   and entry.get("accepted_commit") == accepted_commit
+                   for entry in unit["executions"].values()):
+                return True
     return False
 
 
@@ -2170,7 +2196,27 @@ def canonical_serial_publication(
                         raise WorktreeError(
                             "publication is refused while a delegated-write trial is active")
                     accepted = []
-                    for entry in reservations.values():
+                    binding_entries = list(reservations.values())
+                    if hasattr(controller, "control_accepted_run"):
+                        # The redesigned controller fixes the
+                        # accepted-commit binding in the control
+                        # record itself: only the bound trial's state
+                        # is read, to verify its policy, and an unbound
+                        # commit reads no trial state at all.
+                        with chdir(target):
+                            accepted_run = controller.control_accepted_run(
+                                target, accepted_commit)
+                        if accepted_run is None:
+                            binding_entries = []
+                        else:
+                            binding_entries = [
+                                entry for entry in binding_entries
+                                if entry["run_id"] == accepted_run]
+                            if not binding_entries:
+                                raise WorktreeError(
+                                    "the control record's accepted trial "
+                                    "is missing from its reservations")
+                    for entry in binding_entries:
                         state_file = Path(entry["state_path"])
                         stored_state = controller.cloud_json(
                             controller.necessity_private_read(state_file))
