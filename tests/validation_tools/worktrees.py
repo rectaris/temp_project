@@ -3288,7 +3288,8 @@ class TaskPublicationTest(unittest.TestCase):
                     self.repository, self.repository
                 )
 
-    def _write_control_record(self, reservations) -> Path:
+    def _write_control_record(self, reservations, migrations=None,
+                              executions=None) -> Path:
         """Write the fixture repository's execution control record.
 
         The record lives in the fixed control directory under the
@@ -3303,12 +3304,17 @@ class TaskPublicationTest(unittest.TestCase):
         directory = self.home / ".project-agent-workflow-control" / "v1"
         directory.mkdir(parents=True, exist_ok=True)
         record_path = directory / "fixture-record.json"
-        record_path.write_text(json.dumps({
+        record = {
             "clone_identities": {identity: {
                 "common_dir": str((self.repository / common).resolve()),
                 "origin_full_name": "example/reserve"}},
             "reservations": reservations,
-        }), encoding="utf-8")
+        }
+        if migrations is not None:
+            record["migrations"] = migrations
+        if executions is not None:
+            record["executions"] = executions
+        record_path.write_text(json.dumps(record), encoding="utf-8")
         return record_path
 
     def test_non_trial_publication_lock_only_yields_when_no_trial_applies(self) -> None:
@@ -3333,12 +3339,11 @@ class TaskPublicationTest(unittest.TestCase):
                              record_path)
             with module._non_trial_publication_lock(self.repository, commit) as legacy:
                 self.assertTrue(legacy)
-            state_file = self.base / "closed-trial.state"
-            state_file.write_text(json.dumps(
-                {"current_work": {"accepted_commit": accepted}}), encoding="utf-8")
-            self._write_control_record({"approval-1": {
-                "run_id": "run-1", "state_path": str(state_file),
-                "genesis_digest": "sha256:" + "0" * 64, "closed": True}})
+            self._write_control_record(
+                {"approval-1": {
+                    "run_id": "run-1", "state_path": str(self.base / "closed-trial.state"),
+                    "genesis_digest": "sha256:" + "0" * 64, "closed": True}},
+                executions={"run-1": {"accepted_commit": accepted}})
             with module._non_trial_publication_lock(self.repository, commit) as legacy:
                 self.assertTrue(legacy)
             with module._non_trial_publication_lock(self.repository, accepted) as legacy:
@@ -3348,6 +3353,28 @@ class TaskPublicationTest(unittest.TestCase):
             record_path.write_text(json.dumps(value), encoding="utf-8")
             with module._non_trial_publication_lock(self.repository, commit) as legacy:
                 self.assertFalse(legacy)
+
+    def test_non_trial_publication_lock_defers_to_a_prepared_migration(self) -> None:
+        # A migration between its preparation and its completion
+        # holds the control record in transition: its reservations
+        # may still be empty, so a plain reading must not call the
+        # publication unrelated and take the legacy path. The gate
+        # defers to the controller path, which refuses while the
+        # migration is prepared.
+        module = WORKTREE_MODULE
+        commit = "a" * 40
+        with mock.patch("pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(self.home))):
+            self._write_control_record(
+                {}, migrations=[{"migration_id": "migration-1",
+                                 "stage": "prepared", "run_id": "run-1"}])
+            with module._non_trial_publication_lock(self.repository, commit) as legacy:
+                self.assertFalse(legacy)
+            self._write_control_record(
+                {}, migrations=[{"migration_id": "migration-1",
+                                 "stage": "completed", "run_id": "run-1"}])
+            with module._non_trial_publication_lock(self.repository, commit) as legacy:
+                self.assertTrue(legacy)
 
     def test_non_trial_publication_lock_rechecks_registry_under_lock(self) -> None:
         # A trial admitted between the record check and the shared

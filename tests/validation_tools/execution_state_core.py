@@ -219,7 +219,7 @@ class NecessityExecutionTest(unittest.TestCase):
         self.addCleanup(stem.with_suffix(".lock").unlink, missing_ok=True)
         self.cli("execution-control-init",
                  "--repository-id", str(self.repository_id),
-                 "--repository-full-name", "fixture/necessity-repo",
+                 "--repository-full-name", "necessity/fixture",
                  "--repository-host", "example.invalid",
                  "--basis", "validation fixture registration")
 
@@ -4954,6 +4954,15 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             stem = STATE_MODULE.control_record_stem(f"example.invalid/{candidate_id}")
             self.addCleanup(stem.with_suffix(".json").unlink, missing_ok=True)
             self.addCleanup(stem.with_suffix(".lock").unlink, missing_ok=True)
+            self.addCleanup(shutil.rmtree,
+                            STATE_MODULE.control_history_directory(stem),
+                            ignore_errors=True)
+
+            def remove_payloads(stem=stem):
+                for payload in STATE_MODULE.control_directory().glob(
+                        stem.name + ".pending-*"):
+                    payload.unlink(missing_ok=True)
+            self.addCleanup(remove_payloads)
         self.repo = self.base / "repo"
         self.repo.mkdir()
         for arguments in (["init", "-q"], ["config", "user.email", "trial@example.invalid"],
@@ -5847,11 +5856,12 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         # reservation closure leaves the accepted state with its
         # reservation still open: every other start is refused, and
         # the recovery operation closes the reservation alone, without
-        # appending an event, and is idempotent once closed.
-        with chdir(self.repo):
-            registry = STATE_MODULE.trial_read_registry(self.repo)
-            registry["reservations"]["trial-approval-1"]["closed"] = False
-            STATE_MODULE.trial_write_registry(self.repo, registry)
+        # appending an event, and is idempotent once closed. Appends
+        # now close the reservation in the same commit, so the test
+        # rebuilds that legacy on-disk shape explicitly.
+        def reopen(record):
+            record["reservations"]["trial-approval-1"]["closed"] = False
+        self.rewrite_control_record(reopen)
         blocked = self.cli("trial-init", str(self.base / "trial-blocked.state"),
                            "--run-id", "trial-run-blocked",
                            "--execution-policy", "docs/agent/delegation-policy.json",
@@ -5883,6 +5893,41 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with self.assertRaises(STATE_MODULE.StateError) as caught:
             STATE_MODULE.trial_operation(foreign_args, root=foreign)
         self.assertIn("no execution control record", str(caught.exception))
+
+    def remove_control_record(self):
+        """Remove the fixture repository's whole control record —
+        body, history units, pending payloads and the clone's
+        registration pointer — simulating a repository the dedicated
+        registration never reached."""
+        stem = STATE_MODULE.control_record_stem(
+            f"example.invalid/{self.repository_id}")
+        stem.with_suffix(".json").unlink(missing_ok=True)
+        stem.with_suffix(".lock").unlink(missing_ok=True)
+        shutil.rmtree(STATE_MODULE.control_history_directory(stem),
+                      ignore_errors=True)
+        for payload in STATE_MODULE.control_directory().glob(
+                stem.name + ".pending-*"):
+            payload.unlink(missing_ok=True)
+        STATE_MODULE.control_pointer_path(self.repo).unlink(missing_ok=True)
+
+    def rewrite_control_record(self, mutate):
+        """Rebuild the fixture repository's control record from its
+        logical contents after applying mutate. The on-disk shape a
+        legacy interruption left — a closed reservation still open in
+        the body, nothing archived yet — cannot be produced by
+        writing a merged record back, because archived history never
+        changes, so the fabrication rebuilds the record instead."""
+        with chdir(self.repo):
+            path, record = STATE_MODULE.control_read_record(self.repo)
+            mutate(record)
+            history = STATE_MODULE.control_history_directory(
+                path.with_suffix(""))
+            if history.is_dir():
+                shutil.rmtree(history)
+            path.unlink()
+            record["history"] = {"units": 0, "tip_digest": None}
+            record["update_counter"] = 1
+            STATE_MODULE.control_write_record(path, record)
 
     def start_cli_trial(self):
         """A minimal CLI trial: control installed, necessity-2 policy
@@ -5977,7 +6022,11 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         # The journal file is replaced by a byte-identical copy (a new
         # file) inside one boot generation: the layer 1 replay still
         # passes, and the refusal comes from the control record's
-        # confirmed physical identity.
+        # confirmed physical identity. The replacement is built while
+        # the original file stays open, and the test itself verifies
+        # the two files carry different physical identities before the
+        # swap, so the refusal cannot pass vacuously on a filesystem
+        # that reuses the freed identity at once.
         fixture = self.start_cli_trial()
         state_path = fixture["state_path"]
         self.record_cli_event(state_path, "delegated_attempt_reserved",
@@ -5985,9 +6034,16 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                                "basis_digest": ""}, "event-1")
         journal = Path(state_path + ".events.jsonl")
         raw = journal.read_bytes()
-        journal.unlink()
-        journal.write_bytes(raw)
-        journal.chmod(0o600)
+        replacement = Path(state_path + ".events.replacement")
+        with open(journal, "rb") as original:
+            original_stat = os.fstat(original.fileno())
+            replacement.write_bytes(raw)
+            replacement.chmod(0o600)
+            replacement_stat = replacement.stat()
+            self.assertNotEqual(
+                (original_stat.st_dev, original_stat.st_ino),
+                (replacement_stat.st_dev, replacement_stat.st_ino))
+            os.replace(replacement, journal)
         refused = self.record_cli_event(
             state_path, "delegated_attempt_started",
             {"attempt_id": "attempt-1"}, "event-2", check=False)
@@ -6048,8 +6104,9 @@ class DelegatedWriteTrialTest(unittest.TestCase):
     def test_trial_pending_operation_completion_and_resume(self):
         # An append that landed but was never confirmed in the control
         # record is completed by re-running the same operation, without
-        # appending twice; an append that never landed leaves the
-        # pending marker to be cleared before the next operation.
+        # appending twice; an append that never landed is resumed from
+        # the payload its pending marker fixed, by re-running the same
+        # operation with the same content.
         fixture = self.start_cli_trial()
         state_path = fixture["state_path"]
         self.record_cli_event(state_path, "delegated_attempt_reserved",
@@ -6059,15 +6116,21 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.record_cli_event(state_path, "delegated_attempt_started",
                               {"attempt_id": "attempt-1"}, "event-2")
         chain_two = self.read_control_entry()["event_chain_digest"]
+        journal = Path(state_path + ".events.jsonl")
+        record_file = journal.with_name(journal.name + ".records") / (
+            digest("event-2").removeprefix("sha256:") + ".json")
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
+            payload_digest = STATE_MODULE.control_write_pending_payload(
+                record_path, "event-2", record_file.read_bytes())
             entry = record["executions"]["trial-run-1"]
             entry["event_count"] = 1
             entry["event_chain_digest"] = chain_one
             entry["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
-                "expected_event_chain_digest": chain_two}
+                "expected_event_chain_digest": chain_two,
+                "payload_digest": payload_digest}
             STATE_MODULE.control_write_record(record_path, record)
         self.record_cli_event(state_path, "delegated_attempt_started",
                               {"attempt_id": "attempt-1"}, "event-2")
@@ -6075,11 +6138,23 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(stored["journal"]["event_count"], 2)
         self.assertEqual(self.read_control_entry()["event_count"], 2)
         with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+            event = STATE_MODULE.trial_new_event(
+                state, SimpleNamespace(event_id="event-3", elapsed_seconds=0.0),
+                "delegated_worker_finished", "",
+                {"attempt_id": "attempt-1",
+                 "completion_digest": digest("completion")})
+            preview = json.loads(json.dumps(state))
+            STATE_MODULE.trial_fold(preview, event)
             record_path, record = STATE_MODULE.control_read_record(self.repo)
+            payload_digest = STATE_MODULE.control_write_pending_payload(
+                record_path, "event-3", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-3", "kind": "delegated_worker_finished",
                 "from_event_count": 2, "expected_event_count": 3,
-                "expected_event_chain_digest": digest("never-landed")}
+                "expected_event_chain_digest": preview["event_chain_digest"],
+                "payload_digest": payload_digest}
             STATE_MODULE.control_write_record(record_path, record)
         self.record_cli_event(state_path, "delegated_worker_finished",
                               {"attempt_id": "attempt-1",
@@ -6110,10 +6185,13 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         STATE_MODULE.trial_fold(preview, event)
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
+            payload_digest = STATE_MODULE.control_write_pending_payload(
+                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
-                "expected_event_chain_digest": preview["event_chain_digest"]}
+                "expected_event_chain_digest": preview["event_chain_digest"],
+                "payload_digest": payload_digest}
             STATE_MODULE.control_write_record(record_path, record)
         journal = Path(state["journal"]["path"])
         records = journal.with_name(journal.name + ".records")
@@ -6131,6 +6209,215 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         entry = self.read_control_entry()
         self.assertEqual(entry["event_count"], 2)
         self.assertIsNone(entry["pending_operation"])
+
+    def test_trial_pending_append_refuses_a_different_operation(self):
+        # A pending append is resolved only by its own retry, against
+        # the payload the marker fixed. A different event requested
+        # while the append is pending — the round-4 finding's case, a
+        # closure requested while only the start event was retained —
+        # must be refused without appending anything and without
+        # closing the reservation, and the same operation retried
+        # with different content is refused as well. Only the pending
+        # operation itself, retried with its own content, completes.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+            event = STATE_MODULE.trial_new_event(
+                state, SimpleNamespace(event_id="event-2", elapsed_seconds=0.0),
+                "delegated_attempt_started", "", {"attempt_id": "attempt-1"})
+            preview = json.loads(json.dumps(state))
+            STATE_MODULE.trial_fold(preview, event)
+            record_path, record = STATE_MODULE.control_read_record(self.repo)
+            payload_digest = STATE_MODULE.control_write_pending_payload(
+                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+            record["executions"]["trial-run-1"]["pending_operation"] = {
+                "operation_id": "event-2", "kind": "delegated_attempt_started",
+                "from_event_count": 1, "expected_event_count": 2,
+                "expected_event_chain_digest": preview["event_chain_digest"],
+                "payload_digest": payload_digest}
+            STATE_MODULE.control_write_record(record_path, record)
+        refused = self.record_cli_event(
+            state_path, "delegated_attempt_closed",
+            {"outcome": "rejected"}, "event-9", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("different operation", refused.stderr)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertEqual(stored["journal"]["event_count"], 1)
+        entry = self.read_control_entry()
+        self.assertIsNotNone(entry["pending_operation"])
+        self.assertFalse(entry["closed"])
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertFalse(registry["reservations"]["trial-approval-1"]["closed"])
+        refused = self.record_cli_event(
+            state_path, "delegated_attempt_started",
+            {"attempt_id": "attempt-2"}, "event-2", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("different content", refused.stderr)
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        stored = json.loads(Path(state_path).read_text())
+        self.assertEqual(stored["journal"]["event_count"], 2)
+        entry = self.read_control_entry()
+        self.assertIsNone(entry["pending_operation"])
+        self.assertEqual(entry["event_count"], 2)
+
+    def test_trial_pending_append_survives_boot_change(self):
+        # A pending append and a boot change together: the retry's
+        # full replay is the revalidation, the new environment is
+        # fixed into the record with its audit entry, and the saved
+        # operation then completes — the pending state does not turn
+        # the environment change into a refusal.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+            event = STATE_MODULE.trial_new_event(
+                state, SimpleNamespace(event_id="event-2", elapsed_seconds=0.0),
+                "delegated_attempt_started", "", {"attempt_id": "attempt-1"})
+            preview = json.loads(json.dumps(state))
+            STATE_MODULE.trial_fold(preview, event)
+            record_path, record = STATE_MODULE.control_read_record(self.repo)
+            payload_digest = STATE_MODULE.control_write_pending_payload(
+                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+            entry = record["executions"]["trial-run-1"]
+            entry["pending_operation"] = {
+                "operation_id": "event-2", "kind": "delegated_attempt_started",
+                "from_event_count": 1, "expected_event_count": 2,
+                "expected_event_chain_digest": preview["event_chain_digest"],
+                "payload_digest": payload_digest}
+            entry["physical"] = {
+                "boot_id": "11111111-2222-3333-4444-555555555555",
+                "device": entry["physical"]["device"],
+                "inode": entry["physical"]["inode"]}
+            STATE_MODULE.control_write_record(record_path, record)
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        entry = self.read_control_entry()
+        self.assertEqual(entry["event_count"], 2)
+        self.assertIsNone(entry["pending_operation"])
+        self.assertEqual(entry["physical"]["boot_id"],
+                         STATE_MODULE.current_boot_id())
+        self.assertEqual(len(entry["environment_history"]), 1)
+
+    def test_trial_start_interrupted_before_genesis_confirmation_recovers(self):
+        # A start interrupted after the reservation and the files are
+        # written but before the genesis confirmation leaves the
+        # execution without a confirmed position: the round-4
+        # finding's dead end. The start is a designated pending
+        # operation, and re-running trial-init with the same admission
+        # completes exactly that start — no new reservation, no new
+        # genesis — after which the trial records events normally.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        self.commit_all("policy v2")
+        record = self.trial_record(source_head=self.git("rev-parse", "HEAD"))
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        self.register_control()
+        state_path = str(self.base / "trial.state")
+        arguments = SimpleNamespace(
+            state=state_path, run_id="trial-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
+            acceptance_publication_commit=head, source_head=head)
+        original = STATE_MODULE.control_confirm_trial_genesis
+
+        def interrupted(*call_args, **call_kwargs):
+            raise STATE_MODULE.StateError("simulated interruption")
+
+        STATE_MODULE.control_confirm_trial_genesis = interrupted
+        try:
+            with chdir(self.repo):
+                with self.assertRaises(STATE_MODULE.StateError):
+                    STATE_MODULE.trial_init(arguments, root=self.repo)
+        finally:
+            STATE_MODULE.control_confirm_trial_genesis = original
+        entry = self.read_control_entry()
+        self.assertIsNone(entry["physical"])
+        self.assertIsNone(entry["genesis_header_digest"])
+        self.assertEqual(entry["pending_operation"]["kind"], "trial_start")
+        refused = self.record_cli_event(
+            state_path, "delegated_attempt_reserved",
+            {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""},
+            "event-1", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("start is still pending", refused.stderr)
+        with chdir(self.repo):
+            STATE_MODULE.trial_init(arguments, root=self.repo)
+        entry = self.read_control_entry()
+        self.assertIsNotNone(entry["physical"])
+        self.assertIsNotNone(entry["genesis_header_digest"])
+        self.assertIsNone(entry["pending_operation"])
+        self.assertEqual(entry["event_count"], 0)
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.assertEqual(self.read_control_entry()["event_count"], 1)
+
+    def test_control_record_history_growth_keeps_the_body_bounded(self):
+        # Closed reservations and executions accumulate as history:
+        # the round-4 finding's growth case, where the eighty-third
+        # reservation pushed a single-file record past its own read
+        # limit and stopped every repository sharing the directory.
+        # With the body/history split the body stays within the limit
+        # however many trials close, every consumed approval stays
+        # consumed, and another repository's record is unaffected.
+        self.register_control()
+        with chdir(self.repo):
+            for serial in range(90):
+                STATE_MODULE.trial_reserve_approval(
+                    self.repo, f"trial-approval-{serial}",
+                    run_id=f"trial-run-{serial}",
+                    state_path=str(self.base / f"history-{serial}.state"),
+                    genesis_digest=digest(f"genesis-{serial}"))
+                STATE_MODULE.trial_close_reservation(
+                    self.repo, f"trial-approval-{serial}")
+            record_path, record = STATE_MODULE.control_read_record(self.repo)
+        body = json.loads(record_path.read_bytes())
+        self.assertLessEqual(len(record_path.read_bytes()),
+                             STATE_MODULE.CONTROL_RECORD_MAX_BYTES)
+        self.assertEqual(body["reservations"], {})
+        self.assertEqual(body["executions"], {})
+        self.assertGreaterEqual(body["history"]["units"], 1)
+        self.assertEqual(len(record["reservations"]), 90)
+        self.assertTrue(all(entry["closed"]
+                            for entry in record["reservations"].values()))
+        self.assertEqual(len(record["executions"]), 90)
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.trial_reserve_approval(
+                    self.repo, "trial-approval-0", run_id="trial-run-new",
+                    state_path=str(self.base / "history-new.state"),
+                    genesis_digest=digest("genesis-new"))
+        other = self.base / "other-repo"
+        other.mkdir()
+        for arguments in (["init", "-q"], ["config", "user.email", "trial@example.invalid"],
+                          ["config", "user.name", "Trial Fixture"],
+                          ["config", "commit.gpgsign", "false"]):
+            subprocess.run(["git", *arguments], cwd=other, check=True)
+        self.register_control(repo=other,
+                              repository_id=self.repository_id + 1,
+                              full_name="fixture/other-repo")
+        with chdir(other):
+            _other_path, other_record = STATE_MODULE.control_read_record(other)
+        self.assertEqual(other_record["repository_id"],
+                         self.repository_id + 1)
 
     def test_trial_reused_run_id_does_not_replace_execution_record(self):
         # A run identity, once registered, names one execution for
@@ -6214,9 +6501,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.record_cli_event(state_path, "delegated_attempt_reserved",
                               {"attempt_id": "attempt-1", "kind": "initial",
                                "basis_digest": ""}, "event-1")
-        stem = STATE_MODULE.control_record_stem(
-            f"example.invalid/{self.repository_id}")
-        stem.with_suffix(".json").unlink()
+        self.remove_control_record()
         cross_check = self.evidence_file("migration-cross-check", {
             "clones_examined": 1, "duplicate_reservation_found": False,
             "unexamined": [], "github_state_checked": True,
@@ -6308,9 +6593,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                                "basis_digest": ""}, "event-1")
         old_stored = json.loads(Path(old_state).read_text())
         target_stored = json.loads(Path(target_state).read_text())
-        stem = STATE_MODULE.control_record_stem(
-            f"example.invalid/{self.repository_id}")
-        stem.with_suffix(".json").unlink()
+        self.remove_control_record()
         reservations = {
             "trial-approval-old": {
                 "run_id": "trial-run-0", "state_path": old_state,
@@ -6406,10 +6689,13 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         STATE_MODULE.trial_fold(preview, event)
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
+            payload_digest = STATE_MODULE.control_write_pending_payload(
+                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
-                "expected_event_chain_digest": preview["event_chain_digest"]}
+                "expected_event_chain_digest": preview["event_chain_digest"],
+                "payload_digest": payload_digest}
             STATE_MODULE.control_write_record(record_path, record)
         journal = Path(state["journal"]["path"])
         records = journal.with_name(journal.name + ".records")
@@ -6455,10 +6741,13 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         STATE_MODULE.trial_fold(preview, event)
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
+            payload_digest = STATE_MODULE.control_write_pending_payload(
+                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
-                "expected_event_chain_digest": preview["event_chain_digest"]}
+                "expected_event_chain_digest": preview["event_chain_digest"],
+                "payload_digest": payload_digest}
             STATE_MODULE.control_write_record(record_path, record)
             STATE_MODULE.trial_append(Path(state_path), state, event,
                                       root=self.repo)

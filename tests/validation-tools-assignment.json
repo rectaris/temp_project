@@ -1036,6 +1036,11 @@
     {"id": "validation_tools.worktrees.TaskWorktreeGuardTest.test_prepare_skips_provisioning_without_a_project_file", "seconds": 0.193, "shard": "shard-5"},
     {"id": "validation_tools.worktrees.TaskWorktreeGuardTest.test_prepare_syncs_a_new_uv_locked_worktree_in_isolation", "seconds": 0.221, "shard": "shard-5"},
     {"id": "validation_tools.worktrees.TaskWorktreeGuardTest.test_prepare_verifies_but_does_not_resync_when_resuming", "seconds": 0.328, "shard": "shard-2"},
-    {"id": "validation_tools.worktrees.TaskWorktreeGuardTest.test_task_branch_must_differ_from_the_source_ref", "seconds": 0.132, "shard": "shard-2"}
+    {"id": "validation_tools.worktrees.TaskWorktreeGuardTest.test_task_branch_must_differ_from_the_source_ref", "seconds": 0.132, "shard": "shard-2"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_control_record_history_growth_keeps_the_body_bounded", "seconds": 8.0, "shard": "shard-1"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_pending_append_refuses_a_different_operation", "seconds": 25.0, "shard": "shard-1"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_pending_append_survives_boot_change", "seconds": 20.0, "shard": "shard-1"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_start_interrupted_before_genesis_confirmation_recovers", "seconds": 20.0, "shard": "shard-1"},
+    {"id": "validation_tools.worktrees.TaskPublicationTest.test_non_trial_publication_lock_defers_to_a_prepared_migration", "seconds": 1.5, "shard": "shard-1"}
   ]
 }
