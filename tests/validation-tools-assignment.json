@@ -1043,6 +1043,7 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_append_payload_retained_before_marker_is_reused", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_start_payload_retained_before_marker_is_reused", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_pending_start_reuses_verified_records_directory", "seconds": 20.0, "shard": "shard-1"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_pending_start_recovers_empty_journal", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_start_interrupted_before_genesis_confirmation_recovers", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.worktrees.TaskPublicationTest.test_non_trial_publication_lock_defers_to_a_prepared_migration", "seconds": 1.5, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_control_record_write_recovers_history_unit_left_before_body", "seconds": 2.0, "shard": "shard-1"},

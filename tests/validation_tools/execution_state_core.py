@@ -6499,6 +6499,67 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                                "basis_digest": ""}, "event-1")
         self.assertEqual(self.read_control_entry()["event_count"], 1)
 
+    def test_trial_pending_start_recovers_empty_journal(self):
+        # A start interrupted immediately after creating the journal
+        # file but before writing its header leaves an empty journal
+        # behind with the start still pending: completing the pending
+        # start must rebuild the header from the saved genesis into
+        # that same file instead of failing to parse the empty file.
+        # An empty journal whose permissions are not the safe ones is
+        # refused rather than adopted.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        self.commit_all("policy v2")
+        record = self.trial_record(source_head=self.git("rev-parse", "HEAD"))
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        self.register_control()
+        state_path = str(self.base / "trial.state")
+        arguments = SimpleNamespace(
+            state=state_path, run_id="trial-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
+            acceptance_publication_commit=head, source_head=head)
+        journal_path = Path(state_path + ".events.jsonl")
+        real_open = os.open
+
+        def interrupted(path, flags, mode=0o777, *, dir_fd=None):
+            if Path(path) == journal_path and flags & os.O_EXCL:
+                descriptor = real_open(path, flags, mode)
+                os.close(descriptor)
+                raise STATE_MODULE.StateError("simulated interruption")
+            if dir_fd is not None:
+                return real_open(path, flags, mode, dir_fd=dir_fd)
+            return real_open(path, flags, mode)
+
+        with mock.patch.object(os, "open", interrupted):
+            with chdir(self.repo):
+                with self.assertRaises(STATE_MODULE.StateError):
+                    STATE_MODULE.trial_init(arguments, root=self.repo)
+        self.assertTrue(journal_path.is_file())
+        self.assertEqual(journal_path.stat().st_size, 0)
+        self.assertFalse(Path(state_path).exists())
+        entry = self.read_control_entry()
+        self.assertEqual(entry["pending_operation"]["kind"], "trial_start")
+        journal_path.chmod(0o644)
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.trial_init(arguments, root=self.repo)
+        journal_path.chmod(0o600)
+        with chdir(self.repo):
+            STATE_MODULE.trial_init(arguments, root=self.repo)
+        entry = self.read_control_entry()
+        self.assertIsNotNone(entry["physical"])
+        self.assertIsNone(entry["pending_operation"])
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.assertEqual(self.read_control_entry()["event_count"], 1)
+
     def test_trial_start_interrupted_before_genesis_confirmation_recovers(self):
         # A start interrupted after the reservation and the files are
         # written but before the genesis confirmation leaves the

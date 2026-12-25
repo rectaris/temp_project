@@ -8457,22 +8457,73 @@ def trial_complete_pending_start(args: argparse.Namespace, *, root: Path, path: 
         if journal.exists() or journal.is_symlink():
             if journal.is_symlink() or not journal.is_file():
                 raise StateError("the interrupted trial journal is not a regular file")
-            with open(journal, "rb") as handle:
-                header_raw = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
-            header = cloud_json(header_raw)
-            genesis = header.get("genesis") if isinstance(header, dict) else None
-            if not isinstance(genesis, dict) \
-                    or genesis.get("genesis_digest") != saved["genesis_digest"]:
-                raise StateError(
-                    "the interrupted trial journal does not bind the pending start")
-            if path.exists() or path.is_symlink():
-                stored = cloud_json(necessity_private_read(path))
-                state, _evidence = trial_read_state(path, stored)
-            else:
-                state, _evidence = trial_read_state(
-                    path, genesis, published_may_be_missing=True)
+            if journal.lstat().st_size == 0:
+                # A start interrupted after creating the journal file
+                # but before writing its header leaves an empty file:
+                # no genesis was ever published in it, so the header
+                # is rebuilt from the saved genesis into that same
+                # file, after the file itself and the retained record
+                # directory are verified. A state file beside an empty
+                # journal cannot come from this start (the state is
+                # written only after the header), so its presence is a
+                # stop rather than something to adopt.
+                if path.exists() or path.is_symlink():
+                    raise StateError(
+                        "the trial state exists with an empty journal; "
+                        "the interrupted start cannot be completed")
+                reject_symlink_ancestors(journal, include_target=True)
+                info = journal.lstat()
+                if (not stat.S_ISREG(info.st_mode)
+                        or info.st_uid != os.getuid() or info.st_nlink != 1
+                        or stat.S_IMODE(info.st_mode) != 0o600):
+                    raise StateError(
+                        "the interrupted empty trial journal is unsafe")
+                records = journal.with_name(journal.name + ".records")
+                trial_ensure_records_directory(records)
+                state = saved
+                descriptor = os.open(
+                    journal, os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+                try:
+                    metadata = os.fstat(descriptor)
+                    if (metadata.st_dev, metadata.st_ino) != (
+                            info.st_dev, info.st_ino) \
+                            or metadata.st_size != 0:
+                        raise StateError(
+                            "the interrupted empty trial journal changed "
+                            "during its completion")
+                    state["journal"].update(
+                        {"device": metadata.st_dev, "inode": metadata.st_ino})
+                    header_raw = necessity_bytes({
+                        "record_type": "delegated_write_trial_journal",
+                        "genesis": state})
+                    if len(header_raw) > NECESSITY_EVENT_MAX_BYTES:
+                        raise StateError(
+                            "trial genesis exceeds its individual bound")
+                    with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                        handle.write(header_raw)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                finally:
+                    os.close(descriptor)
                 atomic_write_private_bytes(
                     path, necessity_bytes(state), create_new=True)
+            else:
+                with open(journal, "rb") as handle:
+                    header_raw = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
+                header = cloud_json(header_raw)
+                genesis = header.get("genesis") if isinstance(header, dict) else None
+                if not isinstance(genesis, dict) \
+                        or genesis.get("genesis_digest") != saved["genesis_digest"]:
+                    raise StateError(
+                        "the interrupted trial journal does not bind the pending start")
+                if path.exists() or path.is_symlink():
+                    stored = cloud_json(necessity_private_read(path))
+                    state, _evidence = trial_read_state(path, stored)
+                else:
+                    state, _evidence = trial_read_state(
+                        path, genesis, published_may_be_missing=True)
+                    atomic_write_private_bytes(
+                        path, necessity_bytes(state), create_new=True)
         else:
             if path.exists() or path.is_symlink():
                 raise StateError(
