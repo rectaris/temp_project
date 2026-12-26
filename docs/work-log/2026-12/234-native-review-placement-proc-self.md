@@ -1,7 +1,7 @@
 # native review の配置の確認: プロセス自身のマウント情報の読み方
 
 - Issue: #234（https://github.com/rectaris/temp_project/issues/234）
-- プルリクエスト: （作成後に記入する）
+- プルリクエスト: #235（https://github.com/rectaris/temp_project/pull/235）
 - 完了日: 2026-12-26
 - 結果: 一部完了（理由2は設計の判断として残件）
 - 記録の種別: 通常
