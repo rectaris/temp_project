@@ -1293,6 +1293,64 @@ class ParentAuthorityTest(unittest.TestCase):
                     else:
                         self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
 
+    def test_stacked_mount_counterexample_matrix(self) -> None:
+        # B36-B39 use synthetic rows. A later mount at one point covers
+        # the earlier rows at that point: the synthetic view resolves a
+        # path to the covering row, as the kernel does. A covered row
+        # whose point is an ancestor of both compared paths adds no
+        # region, because both sides resolve through the visible mount,
+        # whose own row is evaluated on its own; a duplicate mount of
+        # the same subtree likewise leaves the projection to its visible
+        # twin. A covered row at any other point, and a projection root
+        # covered by a different subtree, still refuse.
+        anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
+        cases = [
+            # B36: the /home/hatch shape. An overlay at /home is covered
+            # by two duplicate btrfs mounts of the same subtree at the
+            # same point; the visible rows separate the two sides: permit.
+            ("B36", anchor, "/home/repo", "/home/parent/bundle",
+             "2 1 0:42 / /home rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work\n"
+             "3 2 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             False, {"/home": 256}),
+            # B37: the B36 stack, but a bind of the authority subtree
+            # into the worktree is itself covered at a point inside the
+            # worktree only, so the covered row's relation to the two
+            # sides cannot be resolved from the visible rows: refuse.
+            ("B37", anchor, "/home/repo", "/home/parent/bundle",
+             "2 1 0:42 / /home rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work\n"
+             "3 2 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "5 4 0:96 /home/parent/bundle/tree /home/repo/control rw - btrfs fixture rw,subvolid=256,subvol=/home/parent\n"
+             "6 5 0:96 /other /home/repo/control rw - btrfs fixture rw,subvolid=256,subvol=/other\n",
+             True, {"/home": 256}),
+            # B38: two tmpfs mounts stacked at /tmp; the visible top
+            # mount is unique and separates the two sides: permit.
+            ("B38", anchor, "/tmp/repo", "/tmp/parent/bundle",
+             "2 1 0:84 / /tmp rw - tmpfs fixture rw\n"
+             "3 2 0:90 / /tmp rw - tmpfs fixture rw\n",
+             False, {}),
+            # B39: the full-filesystem root row is covered at its own
+            # point by a mount of a different subtree, so which entity
+            # the point shows cannot be reconciled with the covered
+            # row: refuse.
+            ("B39", anchor, "/repo", "/parent/bundle",
+             "2 1 0:42 /other / rw - ext4 fixture rw\n",
+             True, {}),
+        ]
+        for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:
+            with self.subTest(case=case_id):
+                rows = self.module.parse_mount_view((root + extra).encode())
+                factory = lambda rows: SyntheticPhysicalView(
+                    self.real_view, rows, real=False, subvolumes=subvolumes)
+                with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                        patch.object(self.module, "mount_view", return_value=rows):
+                    if refuse:
+                        with self.assertRaises(self.module.AuthorityError):
+                            self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+                    else:
+                        self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+
     def test_overlay_layer_region_comparisons_are_deduplicated(self) -> None:
         # Two overlay levels on each side, with every lower directory
         # of the outer overlays sitting on one shared nested overlay:
