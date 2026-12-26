@@ -102,7 +102,8 @@ class SyntheticPhysicalView:
     """
 
     def __init__(self, real_class, rows, *, real=True, backing_device=None,
-                 fold=False, missing=(), errors=(), equivalents=None, subvolumes=None):
+                 fold=False, missing=(), errors=(), equivalents=None, subvolumes=None,
+                 devices=None):
         self.error_type = real_class.__init__.__globals__["AuthorityError"]
         self.rows, self.nodes, self.missing = rows, {}, set()
         self.real, self.fold = real, fold
@@ -110,6 +111,11 @@ class SyntheticPhysicalView:
         # prefix. A coordinate not under any prefix belongs to the subvolume
         # its covering mount row declares.
         self.subvolumes = {str(key): value for key, value in (subvolumes or {}).items()}
+        # Declared descriptor devices for non-btrfs coordinates, keyed by
+        # filesystem coordinate prefix. A coordinate not under any prefix
+        # reports its covering row's device. This models an overlay
+        # non-directory reporting a base-layer device instead of the view's.
+        self.devices = {str(key): tuple(value) for key, value in (devices or {}).items()}
         if real and backing_device is None:
             raise ValueError("host-backed fixtures require an independent device")
         self.backing_device = backing_device
@@ -127,6 +133,15 @@ class SyntheticPhysicalView:
     def canonical(self, path):
         parts = [self.equivalents.get(part, part.lower() if self.fold else part) for part in path.parts]
         return Path(*parts)
+
+    def device_for(self, coordinate):
+        best = None
+        for prefix, device in self.devices.items():
+            point = PurePosixPath(prefix)
+            if coordinate == point or point in coordinate.parents:
+                if best is None or len(point.parts) > len(best[0].parts):
+                    best = (point, device)
+        return best[1] if best is not None else None
 
     def subvolume_for(self, row, coordinate):
         best = None
@@ -179,7 +194,10 @@ class SyntheticPhysicalView:
                     (row["device"], subvolume, str(relative)), len(self.inodes) + 1)
                 device = os.makedev(240, subvolume)
             else:
-                inode = self.inodes.setdefault((row["device"], str(coordinate)), len(self.inodes) + 1)
+                declared = self.device_for(coordinate)
+                if declared is not None:
+                    device = os.makedev(*declared)
+                inode = self.inodes.setdefault((device, str(coordinate)), len(self.inodes) + 1)
         node = {"fd": -1, "info": SimpleNamespace(st_dev=device, st_ino=inode, st_mode=kind | 0o700),
                 "mount_id": row["id"], "path": path}
         if row["filesystem"] == "btrfs":
@@ -1029,6 +1047,101 @@ class ParentAuthorityTest(unittest.TestCase):
                     else:
                         self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
 
+    def test_overlay_alias_counterexample_matrix(self) -> None:
+        # B23-B43 use synthetic rows. One overlay view is the set of rows
+        # sharing one (overlay, row device) unit; identities are interned
+        # per (descriptor device, filesystem coordinate), so two views of
+        # one overlay filesystem agree on identities while distinct
+        # coordinates never alias. This stage proves comparisons within one
+        # view. A comparison crossing between an overlay unit and any other
+        # unit refuses, because separation there depends on the overlay's
+        # base layers, whose proof is the next stage; the cross-unit cases
+        # below record the final expected outcomes so that stage cannot
+        # weaken them.
+        anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
+        overlay = "lowerdir=/lower,upperdir=/upper,workdir=/work"
+        cases = [
+            # B23: two views of one overlay with different roots reach the
+            # same directory; the authority sits inside the worktree's
+            # coordinate through the other view: refuse.
+            ("B23", anchor, "/w/repo", "/v/data/repo/bundle",
+             f"2 1 0:50 /data /w rw - overlay fixture rw,{overlay}\n"
+             f"3 1 0:50 / /v rw - overlay fixture rw,{overlay}\n",
+             True, {}, {}),
+            # B24: two views of one overlay with different roots and
+            # disjoint coordinates: permit within the view. The base-layer
+            # independence half of this case belongs to the next stage.
+            ("B24", anchor, "/w/repo", "/v/other/bundle",
+             f"2 1 0:50 /data /w rw - overlay fixture rw,{overlay}\n"
+             f"3 1 0:50 / /v rw - overlay fixture rw,{overlay}\n",
+             False, {}, {}),
+            # B27: two overlays with different row devices share part of a
+            # lower layer, and the compared regions face each other across
+            # the views: refuse (cross-unit overlay comparison).
+            ("B27", anchor, "/w/repo", "/v/repo/bundle",
+             "2 1 0:50 / /w rw - overlay fixture rw,lowerdir=/shared:/lower1,upperdir=/upper1,workdir=/work1\n"
+             "3 1 0:51 / /v rw - overlay fixture rw,lowerdir=/shared:/lower2,upperdir=/upper2,workdir=/work2\n",
+             True, {}, {}),
+            # B28: two overlays with different row devices use the same
+            # upper layer: refuse (cross-unit overlay comparison).
+            ("B28", anchor, "/w/repo", "/v/parent/bundle",
+             "2 1 0:50 / /w rw - overlay fixture rw,lowerdir=/lower1,upperdir=/same-upper,workdir=/work1\n"
+             "3 1 0:51 / /v rw - overlay fixture rw,lowerdir=/lower2,upperdir=/same-upper,workdir=/work2\n",
+             True, {}, {}),
+            # B29: the worktree is on btrfs and the authority's overlay
+            # names a directory inside the worktree as its upper layer:
+            # refuse (cross-unit overlay comparison).
+            ("B29", "1 0 0:96 / / rw - btrfs fixture rw,subvolid=5,subvol=/\n",
+             "/tree/repo", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/lower,upperdir=/tree/repo/upper,workdir=/tree/repo/work\n",
+             True, {"/tree": 256}, {}),
+            # B31: one overlay view, disjoint directories. The proof never
+            # consults f_fsid (the parser does not retain it), so an f_fsid
+            # of 0 cannot change this outcome: permit.
+            ("B31", "1 0 0:50 / / rw - overlay fixture rw," + overlay + "\n",
+             "/repo", "/parent/bundle", "", False, {}, {}),
+            # B32: a different overlay whose base-layer correspondence is
+            # unknown. Equal f_fsid values cannot merge the comparison,
+            # because the proof never consults f_fsid: refuse.
+            ("B32", anchor, "/w/repo", "/v/parent/bundle",
+             f"2 1 0:50 / /w rw - overlay fixture rw,{overlay}\n"
+             "3 1 0:51 / /v rw - overlay fixture rw,lowerdir=/other-lower,upperdir=/other-upper,workdir=/other-work\n",
+             True, {}, {}),
+            # B33: the authority is a non-directory on an overlay whose
+            # descriptor device names a base layer (0:99) rather than the
+            # view's device (0:50), so its identity cannot be verified
+            # within the view: refuse.
+            ("B33", "1 0 0:50 / / rw - overlay fixture rw," + overlay + "\n",
+             "/repo", "/parent/evidence.txt", "", True, {},
+             {"/parent/evidence.txt": (0, 99)}),
+            # B35: redirect_dir and metacopy are in play and the base-layer
+            # correspondence cannot be reconstructed: refuse (cross-unit
+            # overlay comparison).
+            ("B35", anchor, "/w/repo", "/parent/bundle",
+             "2 1 0:50 /data /w rw - overlay fixture rw,lowerdir=/lower,upperdir=/upper,workdir=/work,redirect_dir=on,metacopy=on\n",
+             True, {}, {}),
+            # B42: an erofs mount exists at an unrelated place: permit.
+            ("B42", anchor, "/repo", "/parent/bundle",
+             "2 1 259:1 / /unrelated ro - erofs fixture ro\n",
+             False, {}, {}),
+            # B43: the compared region itself is on erofs, a kind with no
+            # projection proof: refuse.
+            ("B43", "1 0 259:1 / / rw - erofs fixture ro\n",
+             "/repo", "/parent/bundle", "", True, {}, {}),
+        ]
+        for case_id, root, worktree, authority, extra, refuse, subvolumes, devices in cases:
+            with self.subTest(case=case_id):
+                rows = self.module.parse_mount_view((root + extra).encode())
+                factory = lambda rows: SyntheticPhysicalView(
+                    self.real_view, rows, real=False, subvolumes=subvolumes, devices=devices)
+                with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                        patch.object(self.module, "mount_view", return_value=rows):
+                    if refuse:
+                        with self.assertRaises(self.module.AuthorityError):
+                            self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+                    else:
+                        self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+
     def test_operation_records_are_excluded_before_first_write(self) -> None:
         # A24: all exact operation records are excluded before the first write.
         device = f"{os.major(self.base.stat().st_dev)}:{os.minor(self.base.stat().st_dev)}"
@@ -1277,6 +1390,44 @@ class ParentAuthorityTest(unittest.TestCase):
                 os.close(node["fd"])
             view.nodes.clear()
 
+    def test_recheck_refuses_overlay_identity_change(self) -> None:
+        # B34: a copy-up during observation replaces a lower-layer file
+        # with an upper-layer one, so the reopened path reports the view's
+        # device and a new inode where the pinned node recorded the base
+        # layer's device and inode. The recheck must refuse the changed
+        # identity while accepting the unchanged one.
+        from types import SimpleNamespace
+        rows = self.module.parse_mount_view(
+            b"1 0 0:50 / / rw - overlay fixture rw,lowerdir=/lower,upperdir=/upper,workdir=/work\n")
+        view = self.real_view(rows)
+        root, child = Path("/"), Path("/home")
+        if not child.is_dir() or child.is_symlink():
+            self.skipTest("a real directory child of the root is required")
+        try:
+            for path in (root, child):
+                fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+                view.nodes[path] = {"fd": fd, "info": os.fstat(fd), "mount_id": "1", "path": path}
+            child_ino = view.nodes[child]["info"].st_ino
+            lower = SimpleNamespace(st_dev=os.makedev(0, 99), st_ino=7, st_mode=stat.S_IFREG | 0o644)
+            view.nodes[child]["info"] = lower
+            copied_up = SimpleNamespace(st_dev=os.makedev(0, 50), st_ino=8, st_mode=stat.S_IFREG | 0o644)
+
+            def make(result):
+                def descriptor(fd):
+                    info = os.fstat(fd)
+                    return (result if info.st_ino == child_ino else info), "1"
+                return descriptor
+
+            with patch.object(self.real_view, "descriptor", staticmethod(make(lower))):
+                view.recheck()
+            with patch.object(self.real_view, "descriptor", staticmethod(make(copied_up))):
+                with self.assertRaises(self.module.AuthorityError):
+                    view.recheck()
+        finally:
+            for node in view.nodes.values():
+                os.close(node["fd"])
+            view.nodes.clear()
+
     def test_overlay_binding_requires_matching_device(self) -> None:
         from types import SimpleNamespace
         rows = self.module.parse_mount_view(
@@ -1289,8 +1440,19 @@ class ParentAuthorityTest(unittest.TestCase):
         with self.assertRaises(self.module.AuthorityError):
             view.verify_binding(node, rows[0])
         info.st_dev = os.makedev(0, 42)
+        # With the intra-overlay projection in place, a bound overlay node
+        # is admitted. Separation from a different unit still refuses at the
+        # comparison itself, which the overlay counterexample matrix covers.
+        self.assertEqual(view.row(node), rows[0])
+        # A non-directory whose descriptor device names a base layer rather
+        # than this view cannot have its identity verified within the view,
+        # so binding refuses it until the base-layer proof exists.
+        file_info = SimpleNamespace(st_dev=os.makedev(0, 42), st_ino=9, st_mode=stat.S_IFREG | 0o644)
+        file_node = {"fd": -1, "info": file_info, "mount_id": "1", "path": Path("/file.txt")}
+        view.verify_binding(file_node, rows[0])
+        file_info.st_dev = os.makedev(0, 43)
         with self.assertRaises(self.module.AuthorityError):
-            view.row(node)
+            view.verify_binding(file_node, rows[0])
 
     def test_file_identity_separates_mount_namespace(self) -> None:
         from types import SimpleNamespace
