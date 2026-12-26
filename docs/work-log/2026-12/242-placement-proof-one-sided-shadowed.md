@@ -1,7 +1,7 @@
 # 配置の確認の証明を、片側にだけ関係する覆われた行へ広げる
 
 - Issue: #242（https://github.com/rectaris/temp_project/issues/242）
-- プルリクエスト: （作成後に記入する）
+- プルリクエスト: #243（https://github.com/rectaris/temp_project/pull/243）
 - 完了日: 2026-12-26
 - 結果: 実装と実機での確認が完了（プルリクエストのマージ待ち）
 - 記録の種別: 通常
