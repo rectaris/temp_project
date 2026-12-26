@@ -758,18 +758,33 @@ class PhysicalView:
                 roots = [r for r in shared if len(r["root"].parts) == deepest]
         if not roots:
             raise AuthorityError("widest physical source projection is unavailable")
-        self.last_roots = {r["id"] for r in roots}
-        result = []
+        visible, points = [], {}
         for root in roots:
             point = self.chain(Path(root["point"]))
-            if self.row(point[-1]) != root:
+            point_row = self.row(point[-1])
+            if point_row == root:
+                visible.append(root)
+                points[root["id"]] = point
+            elif (point_row["filesystem"], point_row["device"], point_row["root"]) == \
+                    (root["filesystem"], root["device"], root["root"]):
+                # A duplicate mount of the same subtree covers this
+                # row at its own point. The visible twin is itself
+                # among the candidate roots and carries the projection;
+                # this row adds no second view of the same entity.
+                continue
+            else:
                 raise AuthorityError("widest projection is shadowed")
+        if not visible:
+            raise AuthorityError("widest physical source projection is unavailable")
+        self.last_roots = {r["id"] for r in visible}
+        result = []
+        for root in visible:
             projected = self.chain(Path(root["point"]) / coordinate.relative_to(root["root"]))
             projected_row = self.row(projected[-1])
             if ((projected_row["filesystem"], projected_row["device"]) != unit
                     or self.identity(projected[-1], namespace=False) != self.identity(chain[-1], namespace=False)):
                 raise AuthorityError("physical source projection identity differs")
-            result.append(projected[len(point) - 1:])
+            result.append(projected[len(points[root["id"]]) - 1:])
         return result
 
     def layer_regions(self, chain: list[dict], *, depth: int = 0, seen: frozenset = frozenset()) -> list[list[dict]]:
@@ -938,7 +953,23 @@ def reject_mount_alias(worktree: Path, protected: Path, rows: list[dict]) -> Non
             if attachment is None:
                 continue  # Retained in view.rows for its separate source role.
             if attachment[-1]["mount_id"] != row["id"]:
-                raise AuthorityError("relevant attachment is stacked or shadowed")
+                # The row is covered at its point by the mount the
+                # descriptor actually resolved to. When the point is an
+                # ancestor of both compared paths, both sides resolve
+                # through the visible mount, whose own row is evaluated
+                # on its own, and no path in this namespace reaches the
+                # covered row's entity through this point; the covered
+                # row adds no region here. This is not a confirmation of
+                # the covered row: an opaque visible mount, whose entity
+                # cannot be told apart from the covered row's, and any
+                # covered row at a point inside only one side's region,
+                # still refuse.
+                point = Path(row["point"])
+                if view.mount_row(attachment[-1])["root"] is None or not (
+                        (point == worktree or point in worktree.parents)
+                        and (point == protected or point in protected.parents)):
+                    raise AuthorityError("relevant attachment is stacked or shadowed")
+                continue
             ids = [view.identity(node) for node in attachment]
             protected_id = view.identity(authority[-1])
             work_id = view.identity(work[-1])
