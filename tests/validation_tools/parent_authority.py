@@ -1159,9 +1159,10 @@ class ParentAuthorityTest(unittest.TestCase):
         # recursion the design requires, M01 covers a declared layer
         # path that cannot be opened in this namespace, M02/M03 cover a
         # layer path overmounted after the overlay appeared versus a
-        # layer mount that was already there, and P01-P03 cover the
-        # lowerdir+ declaration form and an escaped colon inside a
-        # lower layer path.
+        # layer mount that was already there, and P01-P05 cover the
+        # lowerdir+ declaration form, an escaped colon inside a
+        # lower layer path, a literal colon inside a lowerdir+ path,
+        # and a datadir+ layer the correspondence cannot account for.
         anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
         layers = "lowerdir=/layers/lower,upperdir=/layers/upper,workdir=/layers/work"
         cases = [
@@ -1242,6 +1243,23 @@ class ParentAuthorityTest(unittest.TestCase):
             ("P03", anchor, "/a:/b", "/v/parent/bundle",
              "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/a\\134:/b,upperdir=/upper,workdir=/work\n",
              True, {}),
+            # P04: a lowerdir+ value is one literal pathname, not a
+            # colon-separated list: lowerdir+=/a:/b names the single
+            # directory /a:/b. That layer is the worktree itself, so
+            # refuse; splitting the value on ':' would name the
+            # unrelated directories /a and /b instead and permit.
+            ("P04", anchor, "/a:/b", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/a:/b,upperdir=/upper,workdir=/work\n",
+             True, {}),
+            # P05: a datadir+ layer supplies file contents under
+            # metacopy, which the kernel may enable by default without
+            # reporting metacopy=on. That layer is the worktree
+            # itself, so refuse; ignoring the datadir+ declaration
+            # would check only the named lower, upper and work layers
+            # and permit.
+            ("P05", anchor, "/repo", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/lower,datadir+=/repo,upperdir=/upper,workdir=/work\n",
+             True, {}),
         ]
         for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:
             with self.subTest(case=case_id):
@@ -1267,7 +1285,8 @@ class ParentAuthorityTest(unittest.TestCase):
             b"4 1 0:42 / /ext rw - ext4 fixture rw\n"
             b"5 1 0:53 / /plus rw - overlay overlay rw,lowerdir=/first,lowerdir+=/second:/third,upperdir=/upper,workdir=/work\n"
             b"6 1 0:54 / /escaped rw - overlay overlay rw,lowerdir=/a\\134:/b,upperdir=/upper,workdir=/work\n"
-            b"7 1 0:55 / /plusupper rw - overlay overlay rw,lowerdir=/lower,upperdir+=/upper,workdir=/work\n")
+            b"7 1 0:55 / /plusupper rw - overlay overlay rw,lowerdir=/lower,upperdir+=/upper,workdir=/work\n"
+            b"8 1 0:56 / /data rw - overlay overlay rw,lowerdir=/lower,datadir+=/data,upperdir=/upper,workdir=/work\n")
         self.assertEqual(rows[0]["layers"], {
             "upper": PurePosixPath("/upper"),
             "lowers": [PurePosixPath("/lower1"), PurePosixPath("/lower2")],
@@ -1277,10 +1296,12 @@ class ParentAuthorityTest(unittest.TestCase):
             "work": None, "redirect": False, "metacopy": False})
         self.assertIsNone(rows[2]["layers"])
         self.assertIsNone(rows[3]["layers"])
-        # lowerdir+ layers are layers all the same, in order.
+        # A lowerdir+ value is one literal pathname, not a
+        # colon-separated list, so /second:/third stays a single
+        # layer; lowerdir+ layers are layers all the same, in order.
         self.assertEqual(rows[4]["layers"], {
             "upper": PurePosixPath("/upper"),
-            "lowers": [PurePosixPath("/first"), PurePosixPath("/second"), PurePosixPath("/third")],
+            "lowers": [PurePosixPath("/first"), PurePosixPath("/second:/third")],
             "work": PurePosixPath("/work"), "redirect": False, "metacopy": False})
         # \134 followed by ':' is one literal colon inside the path,
         # not a separator between two layers.
@@ -1288,6 +1309,10 @@ class ParentAuthorityTest(unittest.TestCase):
         # An upperdir+ declaration has no interpretation here, so the
         # row records no layers: the correspondence is unproven.
         self.assertIsNone(rows[6]["layers"])
+        # A datadir+ layer supplies file contents under metacopy,
+        # which may be the kernel default without a metacopy=on
+        # declaration, so the row records no layers either.
+        self.assertIsNone(rows[7]["layers"])
 
     def test_overlay_non_directory_layer_device_verification(self) -> None:
         # An overlay non-directory reporting a base-layer device is

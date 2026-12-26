@@ -427,9 +427,13 @@ def parse_mount_view(raw: bytes) -> list[dict]:
         # path names, so either one also leaves the correspondence
         # unproven at this stage. The newer mount interface reports
         # additional lower layers as lowerdir+=... instead of extending
-        # lowerdir=...; those layers are layers all the same, while an
-        # upperdir+ or workdir+ declaration has no interpretation here
-        # and leaves the correspondence unproven.
+        # lowerdir=...; each such value is one literal pathname rather
+        # than a colon-separated list, so it decodes as a single layer.
+        # An upperdir+ or workdir+ declaration has no interpretation
+        # here and leaves the correspondence unproven, and so does a
+        # datadir or datadir+ declaration: those layers supply file
+        # contents under metacopy, which the kernel may enable by
+        # default without reporting metacopy=on.
         upper, lowers, work = None, [], None
         redirect = metacopy = False
         try:
@@ -437,11 +441,13 @@ def parse_mount_view(raw: bytes) -> list[dict]:
                 key, _, value = token.partition("=")
                 if key == "upperdir" and value:
                     upper = decode(value)
-                elif key in ("lowerdir", "lowerdir+") and value:
+                elif key == "lowerdir" and value:
                     lowers.extend(split_lowerdir(value))
+                elif key == "lowerdir+" and value:
+                    lowers.append(decode(value))
                 elif key == "workdir" and value:
                     work = decode(value)
-                elif key in ("upperdir+", "workdir+"):
+                elif key in ("upperdir+", "workdir+", "datadir", "datadir+"):
                     raise AuthorityError("unsupported overlay layer declaration")
                 elif key == "redirect_dir":
                     redirect = value != "off"
