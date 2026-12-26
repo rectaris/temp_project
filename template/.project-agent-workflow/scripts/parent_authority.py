@@ -295,7 +295,10 @@ def mount_view() -> list[dict]:
     """Read only the current Linux kernel view; callers cannot supply a table."""
     if not sys.platform.startswith("linux"):
         raise AuthorityError("physical authority placement requires Linux mountinfo")
-    with open(f"/proc/{os.getpid()}/mountinfo", "rb") as stream:
+    # /proc/self names the reading process itself. A numeric /proc entry for
+    # that process is absent in some sandboxed pid namespaces, while the
+    # kernel view through /proc/self is the same current-process view.
+    with open("/proc/self/mountinfo", "rb") as stream:
         raw = stream.read(MAX_FILE + 1)
     if not raw or len(raw) > MAX_FILE:
         raise AuthorityError("mount view is missing or exceeds its byte bound")
@@ -363,7 +366,7 @@ class PhysicalView:
     def descriptor(fd: int) -> tuple:
         info = os.fstat(fd)
         try:
-            with open(f"/proc/{os.getpid()}/fdinfo/{fd}", "rb") as stream:
+            with open(f"/proc/self/fdinfo/{fd}", "rb") as stream:
                 raw = stream.read(65537)
         except OSError as exc:
             raise AuthorityError("mount descriptor metadata is unavailable") from exc
