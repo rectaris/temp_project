@@ -1,7 +1,7 @@
 # 配置の確認の証明を btrfs と overlay へ広げる: 段階4（overlay の下の層の証明）
 
 - Issue: #234（https://github.com/rectaris/temp_project/issues/234）
-- プルリクエスト: （作成後に記入する）
+- プルリクエスト: #240（https://github.com/rectaris/temp_project/pull/240）
 - 完了日: 2026-12-26
 - 結果: 段階4が完了（全5段階のうちの4段階目。段階3のプルリクエストの上に重ねる）
 - 記録の種別: 通常
