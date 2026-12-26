@@ -369,16 +369,19 @@ def parse_mount_view(raw: bytes) -> list[dict]:
             raise AuthorityError("invalid mount path")
         return path
 
-    def split_lowerdir(value: str) -> list[PurePosixPath]:
-        # Lower layer paths are joined by ':' in the raw option text,
-        # but a ':' that belongs to one path is escaped in the option
-        # string the kernel received, and mountinfo shows that escape's
-        # backslash as \134. The split therefore works on the raw text
-        # and is escape-aware: \134 followed by ':' is one literal
-        # colon inside a path, \134\134 is one literal backslash, the
-        # other octal escapes decode as in decode(), and any other use
-        # of \134 cannot be interpreted reliably, so it refuses the
-        # record instead of naming unrelated directories.
+    def scan_overlay_escapes(value: str, *, split: bool) -> list[str]:
+        # A layer path in the raw option text carries two layers of
+        # escaping: mountinfo shows a backslash as \134, and in the
+        # option string the kernel received, a ':' that belongs to one
+        # path was escaped with that backslash. The scan therefore
+        # works on the raw text and is escape-aware: \134 followed by
+        # ':' is one literal colon inside a path, \134\134 is one
+        # literal backslash, the other octal escapes decode as in
+        # decode(), and any other use of \134 cannot be interpreted
+        # reliably, so it refuses the record instead of naming
+        # unrelated directories. With split set, a bare ':' separates
+        # the joined lower layer paths; without it, a bare ':' is one
+        # literal colon, as in a single upperdir or workdir path.
         parts, current, index = [], [], 0
         while index < len(value):
             char = value[index]
@@ -399,15 +402,19 @@ def parse_mount_view(raw: bytes) -> list[dict]:
                 else:
                     raise AuthorityError("unsupported overlay lowerdir escape")
                 continue
-            if char == ":":
+            if char == ":" and split:
                 parts.append("".join(current))
                 current = []
             else:
                 current.append(char)
             index += 1
         parts.append("".join(current))
+        return parts
+
+    def split_lowerdir(value: str) -> list[PurePosixPath]:
+        # Lower layer paths are joined by ':' in the raw option text.
         result = []
-        for part in parts:
+        for part in scan_overlay_escapes(value, split=True):
             if not part:
                 continue
             path = PurePosixPath(part)
@@ -415,6 +422,16 @@ def parse_mount_view(raw: bytes) -> list[dict]:
                 raise AuthorityError("invalid mount path")
             result.append(path)
         return result
+
+    def decode_layer_path(value: str) -> PurePosixPath:
+        # A single layer path (upperdir, workdir) carries the same
+        # overlay escaping as a lowerdir value, but no ':' inside it
+        # separates anything.
+        text = scan_overlay_escapes(value, split=False)[0]
+        path = PurePosixPath(text)
+        if not path.is_absolute() or ".." in path.parts:
+            raise AuthorityError("invalid mount path")
+        return path
 
     def overlay_layers(options: str) -> dict | None:
         # The super options of an overlay row declare its base layers.
@@ -425,10 +442,15 @@ def parse_mount_view(raw: bytes) -> list[dict]:
         # comparison consults. redirect_dir and metacopy let the view
         # present a file under a different layer coordinate than its
         # path names, so either one also leaves the correspondence
-        # unproven at this stage. The newer mount interface reports
-        # additional lower layers as lowerdir+=... instead of extending
-        # lowerdir=...; each such value is one literal pathname rather
-        # than a colon-separated list, so it decodes as a single layer.
+        # unproven at this stage. The string-based declarations
+        # (lowerdir, upperdir, workdir) resolve through the overlay
+        # escaping described in scan_overlay_escapes, while mountinfo
+        # preserves the supplied strings. The newer mount interface
+        # reports additional lower layers as lowerdir+=... instead of
+        # extending lowerdir=...; each such value is one literal
+        # pathname the kernel resolves without overlay unescaping,
+        # rather than a colon-separated list, so it decodes as a
+        # single layer with the plain mountinfo decoding.
         # An upperdir+ or workdir+ declaration has no interpretation
         # here and leaves the correspondence unproven, and so does a
         # datadir or datadir+ declaration: those layers supply file
@@ -440,13 +462,13 @@ def parse_mount_view(raw: bytes) -> list[dict]:
             for token in options.split(","):
                 key, _, value = token.partition("=")
                 if key == "upperdir" and value:
-                    upper = decode(value)
+                    upper = decode_layer_path(value)
                 elif key == "lowerdir" and value:
                     lowers.extend(split_lowerdir(value))
                 elif key == "lowerdir+" and value:
                     lowers.append(decode(value))
                 elif key == "workdir" and value:
-                    work = decode(value)
+                    work = decode_layer_path(value)
                 elif key in ("upperdir+", "workdir+", "datadir", "datadir+"):
                     raise AuthorityError("unsupported overlay layer declaration")
                 elif key == "redirect_dir":

@@ -1159,10 +1159,11 @@ class ParentAuthorityTest(unittest.TestCase):
         # recursion the design requires, M01 covers a declared layer
         # path that cannot be opened in this namespace, M02/M03 cover a
         # layer path overmounted after the overlay appeared versus a
-        # layer mount that was already there, and P01-P05 cover the
+        # layer mount that was already there, and P01-P07 cover the
         # lowerdir+ declaration form, an escaped colon inside a
         # lower layer path, a literal colon inside a lowerdir+ path,
-        # and a datadir+ layer the correspondence cannot account for.
+        # a datadir+ layer the correspondence cannot account for,
+        # and escaped colons inside the upperdir and workdir paths.
         anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
         layers = "lowerdir=/layers/lower,upperdir=/layers/upper,workdir=/layers/work"
         cases = [
@@ -1260,6 +1261,20 @@ class ParentAuthorityTest(unittest.TestCase):
             ("P05", anchor, "/repo", "/v/parent/bundle",
              "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/lower,datadir+=/repo,upperdir=/upper,workdir=/work\n",
              True, {}),
+            # P06: the upperdir declaration carries the overlay
+            # escaping for a colon inside the path: /a\134:/b in the
+            # raw option text identifies the directory /a:/b. That
+            # layer is the worktree itself, so refuse; decoding only
+            # the mountinfo escapes would name the unrelated directory
+            # /a\:/b instead and permit.
+            ("P06", anchor, "/a:/b", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/lower,upperdir=/a\\134:/b,workdir=/work\n",
+             True, {}),
+            # P07: as P06, but the escaped colon is in the workdir
+            # declaration.
+            ("P07", anchor, "/a:/b", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/lower,upperdir=/upper,workdir=/a\\134:/b\n",
+             True, {}),
         ]
         for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:
             with self.subTest(case=case_id):
@@ -1286,7 +1301,10 @@ class ParentAuthorityTest(unittest.TestCase):
             b"5 1 0:53 / /plus rw - overlay overlay rw,lowerdir=/first,lowerdir+=/second:/third,upperdir=/upper,workdir=/work\n"
             b"6 1 0:54 / /escaped rw - overlay overlay rw,lowerdir=/a\\134:/b,upperdir=/upper,workdir=/work\n"
             b"7 1 0:55 / /plusupper rw - overlay overlay rw,lowerdir=/lower,upperdir+=/upper,workdir=/work\n"
-            b"8 1 0:56 / /data rw - overlay overlay rw,lowerdir=/lower,datadir+=/data,upperdir=/upper,workdir=/work\n")
+            b"8 1 0:56 / /data rw - overlay overlay rw,lowerdir=/lower,datadir+=/data,upperdir=/upper,workdir=/work\n"
+            b"9 1 0:57 / /escupper rw - overlay overlay rw,lowerdir=/lower,upperdir=/a\\134:/b,workdir=/w\\134:/x\n"
+            b"10 1 0:58 / /escback rw - overlay overlay rw,lowerdir=/lower,upperdir=/a\\134\\134b,workdir=/work\n"
+            b"11 1 0:59 / /escbad rw - overlay overlay rw,lowerdir=/lower,upperdir=/a\\134z,workdir=/work\n")
         self.assertEqual(rows[0]["layers"], {
             "upper": PurePosixPath("/upper"),
             "lowers": [PurePosixPath("/lower1"), PurePosixPath("/lower2")],
@@ -1313,6 +1331,16 @@ class ParentAuthorityTest(unittest.TestCase):
         # which may be the kernel default without a metacopy=on
         # declaration, so the row records no layers either.
         self.assertIsNone(rows[7]["layers"])
+        # The upperdir and workdir values carry the same overlay
+        # escaping as a lowerdir value: \134 followed by ':' is one
+        # literal colon inside the path.
+        self.assertEqual(rows[8]["layers"]["upper"], PurePosixPath("/a:/b"))
+        self.assertEqual(rows[8]["layers"]["work"], PurePosixPath("/w:/x"))
+        # \134\134 is one literal backslash inside the path.
+        self.assertEqual(rows[9]["layers"]["upper"], PurePosixPath("/a\\b"))
+        # Any other use of \134 in a layer path cannot be interpreted
+        # reliably, so the row records no layers.
+        self.assertIsNone(rows[10]["layers"])
 
     def test_overlay_non_directory_layer_device_verification(self) -> None:
         # An overlay non-directory reporting a base-layer device is
