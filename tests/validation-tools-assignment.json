@@ -463,6 +463,7 @@
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_atomic_rename_interruption_recovers_same_operation_only", "seconds": 0.267, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_blob_mode_missing_and_extra_inventory_refuse", "seconds": 0.209, "shard": "shard-2"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_bound_intent_with_orphaned_next_cannot_create_a_stage", "seconds": 0.105, "shard": "shard-5"},
+    {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_btrfs_alias_counterexample_matrix", "seconds": 0.05, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_btrfs_binding_uses_subvolume_identity", "seconds": 0.01, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_bundle_cannot_be_inside_worktree_or_symlink_parent", "seconds": 0.02, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_capability_probe_shares_the_original_query_deadline", "seconds": 2.023, "shard": "shard-6"},

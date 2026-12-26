@@ -36,8 +36,29 @@ OPERATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 # through their own rules in PhysicalView.verify_binding and are admitted to
 # the physical projection only once their projection proof exists.
 LEGACY_FILESYSTEMS = frozenset({"ext4", "xfs", "tmpfs"})
+# Kinds admitted to the physical projection proof. A kind joins this set
+# only when its projection proof exists; binding alone never admits it.
+PROJECTION_FILESYSTEMS = LEGACY_FILESYSTEMS | {"btrfs"}
 STATX_SUBVOL = 0x00000800
 STATX_BASIC = 0x000007FF
+
+
+def file_identity_of(node: dict) -> tuple:
+    """Identity of the file itself, within its coordinate unit.
+
+    For the legacy kinds and for one overlay view this is the descriptor
+    device and inode number. A btrfs node's coordinate unit is its mount
+    row's superblock device instead, and its identity is that device, the
+    subvolume identity recorded on the node, and the inode number, which is
+    unique only within one subvolume.
+    """
+    info = node["info"]
+    if "unit" in node:
+        subvolume = node.get("subvolume")
+        if subvolume is None:
+            subvolume = node["subvolume"] = subvolume_id(node["fd"])
+        return (node["unit"], subvolume, info.st_ino)
+    return (info.st_dev, info.st_ino)
 
 
 def subvolume_id(fd: int) -> int | None:
@@ -388,6 +409,7 @@ class PhysicalView:
         self.rows = rows
         self.nodes: dict[Path, dict] = {}
         self.missing: set[Path] = set()
+        self.last_roots: set[str] = set()
 
     def __enter__(self):
         return self
@@ -430,6 +452,12 @@ class PhysicalView:
             if stat.S_ISLNK(info.st_mode):
                 raise AuthorityError("physical path contains a symlink")
             node = {"fd": fd, "info": info, "mount_id": mount_id, "path": path}
+            rows = [row for row in self.rows if row["id"] == mount_id]
+            if len(rows) == 1 and rows[0]["filesystem"] == "btrfs":
+                # The coordinate unit of a btrfs node is the superblock
+                # device named by its mount row, not the per-subvolume
+                # descriptor device.
+                node["unit"] = rows[0]["device"]
             self.nodes[path] = node
             return node
         except BaseException:
@@ -458,21 +486,11 @@ class PhysicalView:
 
     @staticmethod
     def file_identity(node: dict) -> tuple:
-        """Identity of the file itself, within its coordinate unit.
-
-        For the legacy kinds and for one overlay view this is the descriptor
-        device and inode number. Filesystem kinds whose descriptor device is
-        not the coordinate unit (btrfs) extend this through verify_binding,
-        which records the extra component on the node before identities are
-        compared.
-        """
-        info = node["info"]
-        return (info.st_dev, info.st_ino)
+        return file_identity_of(node)
 
     @staticmethod
     def identity(node: dict, *, namespace: bool = True) -> tuple:
-        info = node["info"]
-        return (info.st_dev, info.st_ino, node["mount_id"] if namespace else None)
+        return (*file_identity_of(node), node["mount_id"] if namespace else None)
 
     def mount_row(self, node: dict) -> dict:
         """The one snapshot row the descriptor's mount identity names."""
@@ -510,6 +528,7 @@ class PhysicalView:
             subvolume = self.subvolume(node)
             if subvolume is None:
                 raise AuthorityError("btrfs subvolume identity is unavailable")
+            node["unit"] = row["device"]
             if node["path"] == Path(row["point"]):
                 if row["subvolid"] is None or subvolume != row["subvolid"]:
                     raise AuthorityError("descriptor mount and snapshot identity differ")
@@ -523,7 +542,7 @@ class PhysicalView:
     def row(self, node: dict, *, physical: bool = True) -> dict:
         row = self.mount_row(node)
         self.verify_binding(node, row)
-        if physical and row["filesystem"] not in LEGACY_FILESYSTEMS:
+        if physical and row["filesystem"] not in PROJECTION_FILESYSTEMS:
             raise AuthorityError("unsupported physical filesystem view")
         return row
 
@@ -550,7 +569,7 @@ class PhysicalView:
 
     def coordinate(self, chain: list[dict], row: dict) -> PurePosixPath:
         point = self.chain(Path(row["point"]))
-        if point[-1]["mount_id"] != row["id"]:
+        if point[-1]["mount_id"] != row["id"] or self.row(point[-1]) != row:
             raise AuthorityError("mount attachment is shadowed or ambiguous")
         identity = self.identity(point[-1])
         indexes = [i for i, node in enumerate(chain) if self.identity(node) == identity]
@@ -558,22 +577,39 @@ class PhysicalView:
             raise AuthorityError("covering mount ancestry is unknown")
         return row["root"].joinpath(*(node["path"].name for node in chain[indexes[0] + 1:]))
 
-    def projected(self, chain: list[dict]) -> list[list[dict]]:
+    def projected(self, chain: list[dict], peers: list[list[dict]] = ()) -> list[list[dict]]:
         row = self.row(chain[-1])
         coordinate = self.coordinate(chain, row)
+        unit = (row["filesystem"], row["device"])
+        covering = [r for r in self.rows
+                    if (r["filesystem"], r["device"]) == unit and r["root"] is not None
+                    and (coordinate == r["root"] or r["root"] in coordinate.parents)]
         # A full visible filesystem root proves source genealogy without using
         # a lexical mismatch to discard possibly equivalent root spellings.
-        roots = [r for r in self.rows if r["device"] == row["device"] and r["root"] == PurePosixPath("/")
-                 and r["filesystem"] in {"ext4", "xfs", "tmpfs"}]
+        roots = [r for r in covering if r["root"] == PurePosixPath("/")]
+        if not roots and row["filesystem"] == "btrfs":
+            # Without a full-filesystem mount, a btrfs projection may use a
+            # narrower mount only when that same mount also covers every
+            # peer coordinate, so both sides are compared within one
+            # coordinate space anchored by subvolume identities.
+            peer_coordinates = [self.coordinate(peer, self.row(peer[-1])) for peer in peers]
+            shared = [r for r in covering
+                      if all(c == r["root"] or r["root"] in c.parents for c in peer_coordinates)]
+            if shared:
+                deepest = max(len(r["root"].parts) for r in shared)
+                roots = [r for r in shared if len(r["root"].parts) == deepest]
         if not roots:
             raise AuthorityError("widest physical source projection is unavailable")
+        self.last_roots = {r["id"] for r in roots}
         result = []
         for root in roots:
             point = self.chain(Path(root["point"]))
             if self.row(point[-1]) != root:
                 raise AuthorityError("widest projection is shadowed")
-            projected = self.chain(Path(root["point"] / coordinate.relative_to("/")))
-            if self.row(projected[-1])["device"] != row["device"] or self.identity(projected[-1], namespace=False) != self.identity(chain[-1], namespace=False):
+            projected = self.chain(Path(root["point"]) / coordinate.relative_to(root["root"]))
+            projected_row = self.row(projected[-1])
+            if ((projected_row["filesystem"], projected_row["device"]) != unit
+                    or self.identity(projected[-1], namespace=False) != self.identity(chain[-1], namespace=False)):
                 raise AuthorityError("physical source projection identity differs")
             result.append(projected[len(point) - 1:])
         return result
@@ -638,10 +674,18 @@ def reject_mount_alias(worktree: Path, protected: Path, rows: list[dict]) -> Non
                 view.row(attachment[-1])
                 regions.append(attachment)
         for region in regions:
-            if view.row(region[-1])["device"] != am["device"]:
+            region_row = view.row(region[-1])
+            if (region_row["filesystem"], region_row["device"]) != (am["filesystem"], am["device"]):
                 continue
-            authorities = view.projected(authority)
-            reachable = view.projected(region)
+            authorities = view.projected(authority, peers=[region])
+            authority_roots = view.last_roots
+            reachable = view.projected(region, peers=[authority])
+            if am["filesystem"] == "btrfs" and authority[-1].get("subvolume") != region[-1].get("subvolume") \
+                    and not authority_roots & view.last_roots:
+                # Different terminal subvolumes are separate coordinate
+                # spaces. Without one shared projection root that compared
+                # both sides, separation is unproven, not established.
+                raise AuthorityError("btrfs source regions lack a shared projection")
             for source in authorities:
                 for member in reachable:
                     authority_ids = [view.identity(node, namespace=False) for node in source]
