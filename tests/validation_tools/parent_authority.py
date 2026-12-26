@@ -111,8 +111,13 @@ class SyntheticPhysicalView:
         self.absent, self.errors = {Path(p) for p in missing}, {Path(p) for p in errors}
         self.equivalents = equivalents or {}
         self.opened, self.inodes = [], {}
-        for name in ["chain", "identity", "row", "attachment", "coordinate", "projected"]:
+        for name in ["chain", "identity", "row", "mount_row", "verify_binding", "attachment", "coordinate", "projected"]:
             setattr(self, name, getattr(real_class, name).__get__(self, type(self)) if name != "identity" else real_class.identity)
+
+    def subvolume(self, node):
+        # Synthetic fixtures do not model statx; btrfs binding evidence is
+        # unavailable here unless a case declares it on the node itself.
+        return node.get("subvolume")
 
     def canonical(self, path):
         parts = [self.equivalents.get(part, part.lower() if self.fold else part) for part in path.parts]
@@ -1027,6 +1032,83 @@ class ParentAuthorityTest(unittest.TestCase):
             with self.real_view(rows) as view:
                 chain = view.chain(self.repo)
                 self.assertEqual(chain[-1]["path"], self.repo)
+
+    def test_mount_parser_records_btrfs_subvolume_identity(self) -> None:
+        rows = self.module.parse_mount_view(
+            b"1 0 0:96 /data / rw - btrfs fixture rw,subvolid=256,subvol=/data\n"
+            b"2 1 0:96 /other /other rw - btrfs fixture rw\n"
+            b"3 1 0:42 / /plain rw - ext4 fixture rw\n")
+        self.assertEqual(rows[0]["subvolid"], 256)
+        self.assertIsNone(rows[1]["subvolid"])
+        self.assertIsNone(rows[2]["subvolid"])
+
+    def test_subvolume_id_reports_only_kernel_supplied_values(self) -> None:
+        self.assertIsNone(self.module.subvolume_id(-1))
+        rows = self.module.mount_view()
+        with self.real_view(rows) as view:
+            chain = view.chain(self.base)
+            row = view.mount_row(chain[-1])
+            value = self.module.subvolume_id(chain[-1]["fd"])
+            if row["filesystem"] == "btrfs":
+                # The covering row declares the mounted subvolume, and the
+                # descriptor at or below its point reports the same identity
+                # only at the mount root; below it, any supplied value is a
+                # subvolume of the same filesystem, never the row device.
+                self.assertIsNotNone(value)
+            else:
+                self.assertTrue(value is None or isinstance(value, int))
+
+    def test_btrfs_binding_uses_subvolume_identity(self) -> None:
+        from types import SimpleNamespace
+        rows = self.module.parse_mount_view(
+            b"1 0 0:96 /data / rw - btrfs fixture rw,subvolid=256,subvol=/data\n")
+        view = self.real_view(rows)
+        # A btrfs descriptor device is per-subvolume (0:99 here) and never
+        # equals the row's superblock device (0:96); binding must therefore
+        # not consult device equality for this kind.
+        info = SimpleNamespace(st_dev=os.makedev(0, 99), st_ino=7, st_mode=stat.S_IFDIR | 0o755)
+        root_node = {"fd": -1, "info": info, "mount_id": "1", "path": Path("/")}
+        child_node = {"fd": -1, "info": info, "mount_id": "1", "path": Path("/child")}
+        with patch.object(self.module, "subvolume_id", return_value=256):
+            view.verify_binding(root_node, rows[0])
+        root_node.pop("subvolume", None)
+        with patch.object(self.module, "subvolume_id", return_value=257):
+            with self.assertRaises(self.module.AuthorityError):
+                view.verify_binding(root_node, rows[0])
+            # Below the mount point the descriptor's own subvolume is
+            # recorded, not forced to the subvolume the row declares.
+            view.verify_binding(child_node, rows[0])
+            self.assertEqual(child_node["subvolume"], 257)
+        with patch.object(self.module, "subvolume_id", return_value=None):
+            with self.assertRaises(self.module.AuthorityError):
+                view.verify_binding({"fd": -1, "info": info, "mount_id": "1", "path": Path("/other")}, rows[0])
+        # Binding alone does not admit the kind to the physical projection.
+        root_node.pop("subvolume", None)
+        with patch.object(self.module, "subvolume_id", return_value=256):
+            with self.assertRaises(self.module.AuthorityError):
+                view.row(root_node)
+
+    def test_overlay_binding_requires_matching_device(self) -> None:
+        from types import SimpleNamespace
+        rows = self.module.parse_mount_view(
+            b"1 0 0:42 / / rw - overlay fixture rw,lowerdir=/lower,upperdir=/upper,workdir=/work\n")
+        view = self.real_view(rows)
+        info = SimpleNamespace(st_dev=os.makedev(0, 42), st_ino=7, st_mode=stat.S_IFDIR | 0o755)
+        node = {"fd": -1, "info": info, "mount_id": "1", "path": Path("/")}
+        view.verify_binding(node, rows[0])
+        info.st_dev = os.makedev(0, 43)
+        with self.assertRaises(self.module.AuthorityError):
+            view.verify_binding(node, rows[0])
+        info.st_dev = os.makedev(0, 42)
+        with self.assertRaises(self.module.AuthorityError):
+            view.row(node)
+
+    def test_file_identity_separates_mount_namespace(self) -> None:
+        from types import SimpleNamespace
+        node = {"info": SimpleNamespace(st_dev=12345, st_ino=67), "mount_id": "9"}
+        self.assertEqual(self.real_view.file_identity(node), (12345, 67))
+        self.assertEqual(self.real_view.identity(node), (12345, 67, "9"))
+        self.assertEqual(self.real_view.identity(node, namespace=False), (12345, 67, None))
 
     def test_cli_rejects_operation_specific_extras_before_effects(self) -> None:
         common = ["--repository", str(self.repo), "--bundle", str(self.bundle),
