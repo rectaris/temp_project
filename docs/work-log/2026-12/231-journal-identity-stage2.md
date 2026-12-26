@@ -1,7 +1,7 @@
 # 実行状態の記録ファイルの同一性の設計し直し 段階2: 採用の指定
 
 - Issue: #231（https://github.com/rectaris/temp_project/issues/231）
-- プルリクエスト: （作成後に追記する）
+- プルリクエスト: #233（https://github.com/rectaris/temp_project/pull/233）
 - 完了日: 2026-12-26
 - 結果: 完了
 - 記録の種別: 通常
