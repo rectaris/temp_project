@@ -36,7 +36,7 @@ OPERATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 # through their own rules in PhysicalView.verify_binding and are admitted to
 # the physical projection only once their projection proof exists.
 LEGACY_FILESYSTEMS = frozenset({"ext4", "xfs", "tmpfs"})
-STATX_SUBVOL = 0x00000800
+STATX_SUBVOL = 0x00008000
 STATX_BASIC = 0x000007FF
 
 
