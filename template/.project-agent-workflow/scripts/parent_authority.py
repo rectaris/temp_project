@@ -38,7 +38,11 @@ OPERATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 LEGACY_FILESYSTEMS = frozenset({"ext4", "xfs", "tmpfs"})
 # Kinds admitted to the physical projection proof. A kind joins this set
 # only when its projection proof exists; binding alone never admits it.
-PROJECTION_FILESYSTEMS = LEGACY_FILESYSTEMS | {"btrfs"}
+# Overlay is admitted for comparisons within one overlay view only; a
+# comparison that crosses between an overlay view and another unit still
+# refuses in reject_mount_alias, because separation there depends on the
+# overlay's base layers, whose proof is a separate stage.
+PROJECTION_FILESYSTEMS = LEGACY_FILESYSTEMS | {"btrfs", "overlay"}
 STATX_SUBVOL = 0x00008000
 STATX_BASIC = 0x000007FF
 
@@ -513,7 +517,11 @@ class PhysicalView:
         device, so btrfs binds through the subvolume identity instead: at
         the mount point it must equal the subvolume the row declares, and
         below the mount point the descriptor's own subvolume is recorded on
-        the node for later identity comparisons.
+        the node for later identity comparisons. An overlay non-directory
+        can report a base-layer device instead of the view's device; that
+        identity belongs to a layer whose correspondence with this view is
+        not established until the base-layer proof exists, so binding
+        refuses it here rather than admitting an unverifiable identity.
         """
         info = node["info"]
         device = (os.major(info.st_dev), os.minor(info.st_dev))
@@ -587,11 +595,12 @@ class PhysicalView:
         # A full visible filesystem root proves source genealogy without using
         # a lexical mismatch to discard possibly equivalent root spellings.
         roots = [r for r in covering if r["root"] == PurePosixPath("/")]
-        if not roots and row["filesystem"] == "btrfs":
-            # Without a full-filesystem mount, a btrfs projection may use a
-            # narrower mount only when that same mount also covers every
-            # peer coordinate, so both sides are compared within one
-            # coordinate space anchored by subvolume identities.
+        if not roots and row["filesystem"] in ("btrfs", "overlay"):
+            # Without a full-filesystem mount, a btrfs or overlay projection
+            # may use a narrower mount only when that same mount also covers
+            # every peer coordinate, so both sides are compared within one
+            # coordinate space and their identities are reopened and compared
+            # there (for btrfs, anchored by subvolume identities).
             peer_coordinates = [self.coordinate(peer, self.row(peer[-1])) for peer in peers]
             shared = [r for r in covering
                       if all(c == r["root"] or r["root"] in c.parents for c in peer_coordinates)]
@@ -684,6 +693,13 @@ def reject_mount_alias(worktree: Path, protected: Path, rows: list[dict]) -> Non
         for region in regions:
             region_row = view.row(region[-1])
             if (region_row["filesystem"], region_row["device"]) != (am["filesystem"], am["device"]):
+                if "overlay" in (region_row["filesystem"], am["filesystem"]):
+                    # A region in a different unit than an overlay authority,
+                    # or an overlay region beside another kind, can still
+                    # share files with the other side through the overlay's
+                    # base layers. That separation is unproven until the
+                    # base-layer proof exists, so it refuses here.
+                    raise AuthorityError("overlay base-layer separation is unproven")
                 continue
             authorities = view.projected(authority, peers=[region])
             authority_roots = view.last_roots
