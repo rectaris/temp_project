@@ -127,6 +127,7 @@ class SyntheticPhysicalView:
         self.equivalents = equivalents or {}
         self.opened, self.inodes = [], {}
         for name in ["chain", "identity", "row", "mount_row", "verify_binding", "attachment", "shadowed_region",
+                     "shadowed_regions", "mirrored_descendants", "identified_region",
                      "coordinate", "projected",
                      "layer_regions", "assert_projected_disjoint", "assert_regions_disjoint"]:
             setattr(self, name, getattr(real_class, name).__get__(self, type(self)) if name != "identity" else real_class.identity)
@@ -1353,7 +1354,7 @@ class ParentAuthorityTest(unittest.TestCase):
                         self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
 
     def test_one_sided_shadowed_counterexample_matrix(self) -> None:
-        # C01-C26 use synthetic rows. A mount row covered at its own
+        # C01-C28 use synthetic rows. A mount row covered at its own
         # point by a later mount is not read as absent when it relates
         # to only one of the compared paths: its entity is identified
         # through a visible row of the same unit, and the subtree under
@@ -1552,6 +1553,29 @@ class ParentAuthorityTest(unittest.TestCase):
             # permit.
             ("C26", anchor, "/home/repo", "/home/parent/bundle",
              stack,
+             False, {"/home": 256}),
+            # C27: as C22, but a bind of the worktree is attached
+            # under the covered row at /home/control and mirrored by
+            # a counterpart under the visible row. Mirroring alone
+            # does not evaluate that child: its entity is the worktree
+            # itself, inside the covered subtree the proof admits as
+            # a whole, so the comparison must refuse.
+            ("C27", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:28 / /home rw - tmpfs fixture rw\n"
+             "5 1 0:96 / /mnt rw - btrfs fixture rw,subvolid=5,subvol=/\n"
+             "6 3 0:42 /repo /home/control rw - ext4 fixture rw\n"
+             "7 4 0:42 /repo /home/control rw - ext4 fixture rw\n",
+             True, {"/home": 256}),
+            # C28: as C27, but the mirrored child binds a subtree
+            # disjoint from both sides, and its entity is identified
+            # and proven disjoint as its own region: permit.
+            ("C28", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:28 / /home rw - tmpfs fixture rw\n"
+             "5 1 0:96 / /mnt rw - btrfs fixture rw,subvolid=5,subvol=/\n"
+             "6 3 0:42 /elsewhere /home/control rw - ext4 fixture rw\n"
+             "7 4 0:42 /elsewhere /home/control rw - ext4 fixture rw\n",
              False, {"/home": 256}),
         ]
         for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:

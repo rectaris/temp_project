@@ -754,10 +754,26 @@ class PhysicalView:
         failure = AuthorityError("relevant attachment is stacked or shadowed")
         if row["root"] is None or visible["root"] is None:
             raise failure
+        # Same-point stack and mirrored-descendant validation; the
+        # descendant rows themselves are returned by
+        # mirrored_descendants so shadowed_regions can evaluate each
+        # mirrored child's own entity as an additional region.
+        self.mirrored_descendants(row, visible)
+        return self.identified_region(row)
+
+    def mirrored_descendants(self, row: dict, visible: dict) -> list[dict]:
+        """The covered row's descendant mounts that need a visible mirror.
+
+        Following the parent links of the mounts stacked at the
+        covered row's point, one step at a time, must reach the
+        visible row. Every other descendant of the covered row must
+        have a counterpart under the visible row at the same relative
+        point with the same unit and root; a descendant without one
+        keeps the refusal, because the visible rows would not
+        represent the covered entity in full.
+        """
+        failure = AuthorityError("relevant attachment is stacked or shadowed")
         by_id = {item["id"]: item for item in self.rows}
-        # Same-point stack: each mount stacked at one point is the
-        # parent of the mount stacked over it, so the visible row is
-        # reached from the covered row one parent link at a time.
         stack, current = [row], row
         while current["id"] != visible["id"]:
             following = [item for item in self.rows
@@ -781,6 +797,7 @@ class PhysicalView:
 
         stack_ids = {item["id"] for item in stack}
         visible_descendants = descendants(visible)
+        result = []
         for descendant_id in descendants(row):
             if descendant_id in stack_ids or descendant_id in visible_descendants:
                 continue
@@ -797,6 +814,22 @@ class PhysicalView:
                 mirrored = False
             if not mirrored:
                 raise failure
+            result.append(descendant)
+        return result
+
+    def identified_region(self, row: dict) -> list[dict]:
+        """The chain ending at the root of one row's entity.
+
+        The entity is identified through a visible row of the same
+        unit whose root covers the row's root: opening that
+        coordinate through the visible row must land in the visible
+        row itself, at exactly the row's root, and for btrfs the
+        opened directory must carry the subvolume the row declares.
+        When no visible row identifies the entity, the refusal stands.
+        """
+        failure = AuthorityError("relevant attachment is stacked or shadowed")
+        if row["root"] is None:
+            raise failure
         unit = (row["filesystem"], row["device"])
         for candidate in self.rows:
             if candidate["id"] == row["id"] or candidate["root"] is None:
@@ -820,6 +853,25 @@ class PhysicalView:
                 continue
             return chain
         raise failure
+
+    def shadowed_regions(self, row: dict, visible: dict) -> list[list[dict]]:
+        """Every region a covered mount row places on one side.
+
+        The covered entity's own root chain comes first. A mount
+        attached under the covered row is a separate mount, so the
+        root chain alone does not represent what that child mount
+        places inside the covered subtree: each mirrored descendant's
+        own entity, identified through a visible row of its unit,
+        joins as an additional region of the same side, so its
+        separation from the other side is proven like any other
+        region. A mirrored descendant whose entity no visible row
+        identifies keeps the refusal, because that part of the
+        covered subtree has not been evaluated.
+        """
+        regions = [self.shadowed_region(row, visible)]
+        for descendant in self.mirrored_descendants(row, visible):
+            regions.append(self.identified_region(descendant))
+        return regions
 
     def coordinate(self, chain: list[dict], row: dict) -> PurePosixPath:
         point = self.chain(Path(row["point"]))
@@ -1074,16 +1126,16 @@ def reject_mount_alias(worktree: Path, protected: Path, rows: list[dict]) -> Non
                 # region of the other side is proven for it like for
                 # any other region. A covered row whose entity cannot
                 # be identified keeps the refusal.
-                region = view.shadowed_region(row, view.mount_row(attachment[-1]))
+                covered_regions = view.shadowed_regions(row, view.mount_row(attachment[-1]))
                 attached = {view.identity(node) for node in attachment}
                 on_work = view.identity(work[-1]) in attached or \
                     view.identity(attachment[-1]) in {view.identity(node) for node in work}
                 on_authority = view.identity(authority[-1]) in attached or \
                     view.identity(attachment[-1]) in {view.identity(node) for node in authority}
                 if on_work:
-                    shadowed_work.append(region)
+                    shadowed_work.extend(covered_regions)
                 if on_authority:
-                    shadowed_authority.append(region)
+                    shadowed_authority.extend(covered_regions)
                 if not on_work and not on_authority:
                     raise AuthorityError("relevant attachment is stacked or shadowed")
                 continue
