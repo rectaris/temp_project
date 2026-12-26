@@ -1,7 +1,7 @@
 # 配置の確認の証明を btrfs と overlay へ広げる: 段階3（同じ overlay の中での証明）
 
 - Issue: #234（https://github.com/rectaris/temp_project/issues/234）
-- プルリクエスト: （作成後に記入する）
+- プルリクエスト: #239（https://github.com/rectaris/temp_project/pull/239）
 - 完了日: 2026-12-26
 - 結果: 段階3が完了（全5段階のうちの3段階目）
 - 記録の種別: 通常
