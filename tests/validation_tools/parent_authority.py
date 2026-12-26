@@ -126,7 +126,8 @@ class SyntheticPhysicalView:
         self.absent, self.errors = {Path(p) for p in missing}, {Path(p) for p in errors}
         self.equivalents = equivalents or {}
         self.opened, self.inodes = [], {}
-        for name in ["chain", "identity", "row", "mount_row", "verify_binding", "attachment", "coordinate", "projected",
+        for name in ["chain", "identity", "row", "mount_row", "verify_binding", "attachment", "shadowed_region",
+                     "coordinate", "projected",
                      "layer_regions", "assert_projected_disjoint", "assert_regions_disjoint"]:
             setattr(self, name, getattr(real_class, name).__get__(self, type(self)) if name != "identity" else real_class.identity)
 
@@ -1350,6 +1351,292 @@ class ParentAuthorityTest(unittest.TestCase):
                             self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
                     else:
                         self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+
+    def test_one_sided_shadowed_counterexample_matrix(self) -> None:
+        # C01-C26 use synthetic rows. A mount row covered at its own
+        # point by a later mount is not read as absent when it relates
+        # to only one of the compared paths: its entity is identified
+        # through a visible row of the same unit, and the subtree under
+        # its root joins that side as an additional region whose
+        # separation from every region of the other side is proven.
+        # Identification requires the covering to be a same-point
+        # stack linked by parent ids, and no mount attached under the
+        # covered row may lack a mirrored counterpart under the
+        # visible row. Anything unidentified keeps the refusal.
+        anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
+        stack = (
+            "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+            "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n")
+        twin_overlay = (
+            "2 1 0:50 / /mnt rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work\n"
+            "3 1 0:50 /home /home rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work\n"
+            "4 3 0:28 / /home rw - tmpfs fixture rw\n")
+        cases = [
+            # C01: same point, kind and device, but a different root,
+            # and no other identification: refuse.
+            ("C01", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /other /home rw - btrfs fixture rw,subvolid=256,subvol=/other\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             True, {"/home": 256}),
+            # C02: same root and kind, but a different device, and the
+            # entity cannot be identified: refuse.
+            ("C02", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:97 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             True, {"/home": 256}),
+            # C03: the covered row declares a different subvolume than
+            # the visible row measures at the same root: refuse.
+            ("C03", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=257,subvol=/home\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             True, {"/home": 256}),
+            # C03b: the covered row declares no subvolume at all, so
+            # its entity cannot be verified: refuse.
+            ("C03b", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvol=/home\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             True, {"/home": 256}),
+            # C04: the full stacked shape of this host, but the bottom
+            # row is an overlay whose entity no visible row identifies:
+            # refuse, although the two btrfs rows above it would
+            # identify.
+            ("C04", anchor, "/repo", "/home/parent/bundle",
+             "2 1 0:50 /home/hatch /home rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work,redirect_dir=on,metacopy=on\n"
+             + stack,
+             True, {"/home": 256}),
+            # C05: a visible bind of the authority subtree into the
+            # worktree reaches into the covered entity's range outside
+            # the visible twin's own point: refuse.
+            ("C05", anchor, "/repo", "/home/parent/bundle",
+             stack
+             + "5 1 0:96 /home/parent/bundle/tree /repo/control rw - btrfs fixture rw,subvolid=256,subvol=/home/parent\n",
+             True, {"/home": 256}),
+            # C06: an alias of the covered entity's root itself is
+            # mounted inside the other side's worktree: refuse.
+            ("C06", anchor, "/repo", "/home/parent/bundle",
+             stack
+             + "5 1 0:96 /home /repo/alias rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             True, {"/home": 256}),
+            # C07: the other side mounts an ancestor of the covered
+            # entity (the whole filesystem), so the authority sits
+            # inside the worktree's own region: refuse.
+            ("C07", anchor, "/repo", "/home/parent/bundle",
+             stack
+             + "5 1 0:96 / /repo rw - btrfs fixture rw,subvolid=256,subvol=/\n",
+             True, {"/home": 256}),
+            # C08: the other side mounts a descendant of the covered
+            # entity, and the authority sits inside that mount: refuse.
+            ("C08", anchor, "/repo", "/home/parent/bundle",
+             stack
+             + "5 1 0:96 /home/parent /repo/alias rw - btrfs fixture rw,subvolid=256,subvol=/home/parent\n",
+             True, {"/home": 256}),
+            # C09: the worktree's own chain is separate, but a child
+            # mount attached under the worktree's mount crosses into
+            # the authority subtree: refuse.
+            ("C09", anchor, "/repo", "/home/parent/bundle",
+             stack
+             + "5 1 0:42 / /repo rw - ext4 fixture rw\n"
+             + "6 5 0:96 /home/parent/bundle/tree /repo/control rw - btrfs fixture rw,subvolid=256,subvol=/home/parent\n",
+             True, {"/home": 256}),
+            # C10: both sides carry a covered row, and the two covered
+            # entities are one and the same entity: refuse.
+            ("C10", anchor, "/repo/tree", "/home/parent/bundle",
+             stack
+             + "5 1 0:96 /home /repo rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             + "6 5 0:42 / /repo rw - ext4 fixture rw\n",
+             True, {"/home": 256}),
+            # C11: the only other mount of the covered entity is
+            # itself covered, so no visible row identifies it: refuse.
+            ("C11", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:28 / /home rw - tmpfs fixture rw\n"
+             "5 1 0:96 /home /mnt rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "6 5 0:28 / /mnt rw - tmpfs fixture rw\n",
+             True, {"/home": 256}),
+            # C12: the row's mount id differs because an ancestor is
+            # covered, not because of a stack at its own point: the
+            # row hangs under the covered row, and no mount is stacked
+            # at its own point to explain the covering: refuse.
+            ("C12", anchor, "/repo", "/home/parent/bundle",
+             stack
+             + "5 3 0:96 /home/parent /home/parent rw - btrfs fixture rw,subvolid=256,subvol=/home/parent\n"
+             + "6 4 0:96 /home/parent /home/parent rw - btrfs fixture rw,subvolid=256,subvol=/home/parent\n",
+             True, {"/home": 256}),
+            # C13: the parent link of the visible row does not lead
+            # back to the covered row, so the stack at the point
+            # cannot be established: refuse.
+            ("C13", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             True, {"/home": 256}),
+            # C14: the visible mount at the point is opaque, so its
+            # entity cannot be told apart from the covered row's:
+            # refuse.
+            ("C14", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:200 nsfs:[4026531840] /home rw - nsfs nsfs rw\n",
+             True, {}),
+            # C15: a covered overlay identified through a visible twin
+            # of the same view, but its upper layer sits inside the
+            # other side's worktree: refuse.
+            ("C15", anchor, "/repo", "/home/parent/bundle",
+             twin_overlay.replace("/run/upper", "/repo/upper"),
+             True, {}),
+            # C16: as C15, but a lower layer sits inside the worktree:
+            # refuse.
+            ("C16", anchor, "/repo", "/home/parent/bundle",
+             twin_overlay.replace("lowerdir=/sysroot", "lowerdir=/repo/lower"),
+             True, {}),
+            # C17: the layer path is spelled through a bind alias of
+            # the worktree, so the strings differ while the entity is
+            # the same: refuse.
+            ("C17", anchor, "/repo", "/home/parent/bundle",
+             twin_overlay.replace("/run/upper", "/alias/upper")
+             + "5 1 0:42 /repo /alias rw - ext4 fixture rw\n",
+             True, {}),
+            # C18: the covered overlay is identified, but it declares
+            # redirect_dir, so the base-layer correspondence is
+            # unproven: refuse.
+            ("C18", anchor, "/repo", "/home/parent/bundle",
+             twin_overlay.replace("workdir=/run/work", "workdir=/run/work,redirect_dir=on"),
+             True, {}),
+            # C20: one of the duplicate mounts has a child mount the
+            # visible twin lacks, binding the worktree into the
+            # covered entity where the visible rows cannot represent
+            # it: refuse.
+            ("C20", anchor, "/repo", "/home/parent/bundle",
+             stack
+             + "5 3 0:42 /repo /home/control rw - ext4 fixture rw\n",
+             True, {"/home": 256}),
+            # C21: one side only carries a duplicate btrfs mount of
+            # the same subtree; the visible twin identifies the
+            # covered entity and every region is disjoint: permit.
+            ("C21", anchor, "/repo", "/home/parent/bundle",
+             stack,
+             False, {"/home": 256}),
+            # C22: the covered entity is identified from a visible
+            # mount of the same filesystem elsewhere, and every region
+            # is disjoint: permit.
+            ("C22", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:28 / /home rw - tmpfs fixture rw\n"
+             "5 1 0:96 / /mnt rw - btrfs fixture rw,subvolid=5,subvol=/\n",
+             False, {"/home": 256}),
+            # C23: a covered duplicate inside one filesystem, over
+            # disjoint subtrees with no alias joining them: permit.
+            ("C23", anchor, "/home/repo", "/home/parent/bundle",
+             "2 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "3 2 0:96 /home/parent /home/parent rw - btrfs fixture rw,subvolid=256,subvol=/home/parent\n"
+             "4 3 0:96 /home/parent /home/parent rw - btrfs fixture rw,subvolid=256,subvol=/home/parent\n",
+             False, {"/home": 256}),
+            # C24: the full three-row stack of this host, with the
+            # covered overlay identified through a visible twin of the
+            # same view and its base layers proven disjoint: permit.
+            ("C24", anchor, "/repo", "/home/parent/bundle",
+             "2 1 0:50 / /mnt rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work\n"
+             "3 1 0:50 /home/hatch /home rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "5 4 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             False, {"/home": 256}),
+            # C25: as C24, but the overlay view declares redirect_dir,
+            # so one piece of the layer evidence is missing and the
+            # correspondence is unproven: refuse.
+            ("C25", anchor, "/repo", "/home/parent/bundle",
+             "2 1 0:50 / /mnt rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work,redirect_dir=on\n"
+             "3 1 0:50 /home/hatch /home rw - overlay fixture rw,lowerdir=/sysroot,upperdir=/run/upper,workdir=/run/work,redirect_dir=on\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "5 4 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             True, {"/home": 256}),
+            # C26: a covered row at a point that is an ancestor of
+            # both compared paths keeps the established result:
+            # permit.
+            ("C26", anchor, "/home/repo", "/home/parent/bundle",
+             stack,
+             False, {"/home": 256}),
+        ]
+        for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:
+            with self.subTest(case=case_id):
+                rows = self.module.parse_mount_view((root + extra).encode())
+                factory = lambda rows: SyntheticPhysicalView(
+                    self.real_view, rows, real=False, subvolumes=subvolumes)
+                with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                        patch.object(self.module, "mount_view", return_value=rows):
+                    if refuse:
+                        with self.assertRaises(self.module.AuthorityError):
+                            self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+                    else:
+                        self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+
+    def test_one_sided_shadowed_variations(self) -> None:
+        # The C21 shape under the transformations the design pairs
+        # with every candidate: the two sides exchanged, a deeper
+        # stack, unrelated rows added, mount ids renumbered, and the
+        # row order changed. The outcome must not move.
+        anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
+        cases = [
+            # The covered row relates to the worktree side instead:
+            # permit.
+            ("swap", anchor, "/home/repo", "/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             False, {"/home": 256}),
+            # Three duplicate mounts of the same subtree, the lower
+            # two covered: permit.
+            ("deep", anchor, "/repo", "/home/parent/bundle",
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "5 4 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             False, {"/home": 256}),
+            # Unrelated rows elsewhere in the table: permit.
+            ("unrelated", anchor, "/repo", "/home/parent/bundle",
+             "2 1 0:28 / /var rw - tmpfs fixture rw\n"
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             False, {"/home": 256}),
+            # Mount ids renumbered consistently: permit.
+            ("renumbered", "10 0 0:42 / / rw - ext4 fixture rw\n", "/repo", "/home/parent/bundle",
+             "30 10 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "40 30 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             False, {"/home": 256}),
+            # The stack rows listed after the rows they relate to:
+            # permit.
+            ("reordered", anchor, "/repo", "/home/parent/bundle",
+             "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+             "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n",
+             False, {"/home": 256}),
+        ]
+        for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:
+            with self.subTest(case=case_id):
+                rows = self.module.parse_mount_view((root + extra).encode())
+                factory = lambda rows: SyntheticPhysicalView(
+                    self.real_view, rows, real=False, subvolumes=subvolumes)
+                with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                        patch.object(self.module, "mount_view", return_value=rows):
+                    if refuse:
+                        with self.assertRaises(self.module.AuthorityError):
+                            self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+                    else:
+                        self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+
+    def test_one_sided_shadowed_snapshot_change_refuses(self) -> None:
+        # C19: the mount view changes during the observation, so the
+        # snapshot the proof ran on no longer stands: refuse.
+        rows = self.module.parse_mount_view((
+            "1 0 0:42 / / rw - ext4 fixture rw\n"
+            "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+            "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n").encode())
+        changed = self.module.parse_mount_view((
+            "1 0 0:42 / / rw - ext4 fixture rw\n"
+            "3 1 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+            "4 3 0:96 /home /home rw - btrfs fixture rw,subvolid=256,subvol=/home\n"
+            "5 4 0:28 / /new rw - tmpfs fixture rw\n").encode())
+        factory = lambda rows: SyntheticPhysicalView(
+            self.real_view, rows, real=False, subvolumes={"/home": 256})
+        with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                patch.object(self.module, "mount_view", return_value=changed):
+            with self.assertRaises(self.module.AuthorityError):
+                self.module.reject_mount_alias(
+                    Path("/repo"), Path("/home/parent/bundle"), rows)
 
     def test_overlay_layer_region_comparisons_are_deduplicated(self) -> None:
         # Two overlay levels on each side, with every lower directory
