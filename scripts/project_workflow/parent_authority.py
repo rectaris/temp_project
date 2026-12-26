@@ -38,10 +38,10 @@ OPERATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 LEGACY_FILESYSTEMS = frozenset({"ext4", "xfs", "tmpfs"})
 # Kinds admitted to the physical projection proof. A kind joins this set
 # only when its projection proof exists; binding alone never admits it.
-# Overlay is admitted for comparisons within one overlay view only; a
-# comparison that crosses between an overlay view and another unit still
-# refuses in reject_mount_alias, because separation there depends on the
-# overlay's base layers, whose proof is a separate stage.
+# Overlay is admitted through two proofs: comparisons within one overlay
+# view, and comparisons crossing between an overlay view and another unit,
+# which reject_mount_alias proves through the view's base layers and
+# refuses whenever that layer correspondence is unproven.
 PROJECTION_FILESYSTEMS = LEGACY_FILESYSTEMS | {"btrfs", "overlay"}
 STATX_SUBVOL = 0x00008000
 STATX_BASIC = 0x000007FF
@@ -369,6 +369,38 @@ def parse_mount_view(raw: bytes) -> list[dict]:
             raise AuthorityError("invalid mount path")
         return path
 
+    def overlay_layers(options: str) -> dict | None:
+        # The super options of an overlay row declare its base layers.
+        # Splitting happens on the raw text, because a comma or colon
+        # inside one path is escaped and never appears literally. A row
+        # whose layers cannot be parsed records None: its base-layer
+        # correspondence is unproven, which only the cross-unit overlay
+        # comparison consults. redirect_dir and metacopy let the view
+        # present a file under a different layer coordinate than its
+        # path names, so either one also leaves the correspondence
+        # unproven at this stage.
+        upper, lowers, work = None, [], None
+        redirect = metacopy = False
+        try:
+            for token in options.split(","):
+                key, _, value = token.partition("=")
+                if key == "upperdir" and value:
+                    upper = decode(value)
+                elif key == "lowerdir" and value:
+                    lowers = [decode(part) for part in value.split(":") if part]
+                elif key == "workdir" and value:
+                    work = decode(value)
+                elif key == "redirect_dir":
+                    redirect = value != "off"
+                elif key == "metacopy":
+                    metacopy = value == "on"
+        except AuthorityError:
+            return None
+        if upper is None and not lowers:
+            return None
+        return {"upper": upper, "lowers": lowers, "work": work,
+                "redirect": redirect, "metacopy": metacopy}
+
     rows, identities = [], set()
     if not raw or len(raw) > MAX_FILE:
         raise AuthorityError("mount view is missing or exceeds its byte bound")
@@ -396,11 +428,12 @@ def parse_mount_view(raw: bytes) -> list[dict]:
             match = re.search(r"(?:^|,)subvolid=([0-9]+)(?:,|$)", fields[separator + 3])
             if match is not None:
                 subvolid = int(match.group(1))
+        layers = overlay_layers(fields[separator + 3]) if filesystem == "overlay" else None
         rows.append({"id": fields[0], "device": tuple(map(int, fields[2].split(":"))),
                      "root": None if opaque else decode(fields[3]),
                      "point": decode(fields[4]), "filesystem": filesystem,
                      "parent": fields[1], "source": fields[separator + 2],
-                     "subvolid": subvolid})
+                     "subvolid": subvolid, "layers": layers})
     return rows
 
 
@@ -518,10 +551,10 @@ class PhysicalView:
         the mount point it must equal the subvolume the row declares, and
         below the mount point the descriptor's own subvolume is recorded on
         the node for later identity comparisons. An overlay non-directory
-        can report a base-layer device instead of the view's device; that
-        identity belongs to a layer whose correspondence with this view is
-        not established until the base-layer proof exists, so binding
-        refuses it here rather than admitting an unverifiable identity.
+        can report a base-layer device instead of the view's device; its
+        identity is then verified against the row's declared base layers
+        below, and binding refuses when no layer file reproduces it or
+        the layer correspondence is unproven.
         """
         info = node["info"]
         device = (os.major(info.st_dev), os.minor(info.st_dev))
@@ -542,9 +575,36 @@ class PhysicalView:
                     raise AuthorityError("descriptor mount and snapshot identity differ")
             return
         if kind == "overlay":
-            if row["device"] != device:
+            if row["device"] == device:
+                return
+            if stat.S_ISDIR(info.st_mode):
                 raise AuthorityError("descriptor mount and snapshot identity differ")
-            return
+            # A non-directory can report the device of the base layer it
+            # lives in instead of the view's device. That identity is
+            # admitted only when the file at the same view coordinate in
+            # one declared layer reports the same device and inode, and
+            # that layer file is not itself reached through this view.
+            layers = row["layers"]
+            if layers is None or layers["redirect"] or layers["metacopy"]:
+                raise AuthorityError("descriptor mount and snapshot identity differ")
+            try:
+                relative = node["path"].relative_to(row["point"])
+            except ValueError:
+                raise AuthorityError("descriptor mount and snapshot identity differ") from None
+            coordinate = row["root"].joinpath(*relative.parts)
+            for base in (layers["upper"], *layers["lowers"]):
+                if base is None:
+                    continue
+                try:
+                    candidate = self.chain(base.joinpath(*coordinate.parts[1:]))
+                except AuthorityError:
+                    continue
+                candidate_row = self.mount_row(candidate[-1])
+                if (candidate_row["filesystem"], candidate_row["device"]) == ("overlay", row["device"]):
+                    continue
+                if (candidate[-1]["info"].st_dev, candidate[-1]["info"].st_ino) == (info.st_dev, info.st_ino):
+                    return
+            raise AuthorityError("descriptor mount and snapshot identity differ")
         raise AuthorityError("unsupported physical filesystem view")
 
     def row(self, node: dict, *, physical: bool = True) -> dict:
@@ -623,6 +683,75 @@ class PhysicalView:
             result.append(projected[len(point) - 1:])
         return result
 
+    def layer_regions(self, chain: list[dict], *, depth: int = 0, seen: frozenset = frozenset()) -> list[list[dict]]:
+        """The non-overlay regions one chain's placement depends on.
+
+        A non-overlay chain is its own only region. An overlay chain is
+        represented by the regions of its base layers instead: every file
+        visible in the view is a file of exactly one layer, so separation
+        from the view follows from separation from all of its layers.
+        A layer on a further overlay is expanded in turn. A layer path
+        that cannot be opened, an overlay whose layers are undeclared or
+        whose layer correspondence redirect_dir or metacopy leaves
+        unproven, and a layering cycle all refuse.
+        """
+        row = self.row(chain[-1])
+        if row["filesystem"] != "overlay":
+            return [chain]
+        unit = (row["filesystem"], row["device"], row["root"])
+        layers = row["layers"]
+        if (layers is None or layers["redirect"] or layers["metacopy"]
+                or unit in seen or depth >= 8):
+            raise AuthorityError("overlay base-layer separation is unproven")
+        paths = [path for path in (layers["upper"], *layers["lowers"], layers["work"])
+                 if path is not None]
+        if not paths:
+            raise AuthorityError("overlay base-layer separation is unproven")
+        regions = []
+        for path in paths:
+            regions.extend(self.layer_regions(
+                self.chain(path), depth=depth + 1, seen=seen | {unit}))
+        return regions
+
+    def assert_projected_disjoint(self, region: list[dict], authority: list[dict], *, future: bool) -> None:
+        """Refuse unless two chains on one unit are proven disjoint."""
+        authorities = self.projected(authority, peers=[region])
+        authority_roots = self.last_roots
+        reachable = self.projected(region, peers=[authority])
+        authority_row = self.row(authority[-1])
+        if authority_row["filesystem"] == "btrfs" and authority[-1].get("subvolume") != region[-1].get("subvolume") \
+                and not authority_roots & self.last_roots:
+            # Different terminal subvolumes are separate coordinate
+            # spaces. Without one shared projection root that compared
+            # both sides, separation is unproven, not established.
+            raise AuthorityError("btrfs source regions lack a shared projection")
+        for source in authorities:
+            for member in reachable:
+                authority_ids = [self.identity(node, namespace=False) for node in source]
+                member_ids = [self.identity(node, namespace=False) for node in member]
+                if member_ids[-1] in authority_ids or (not future and authority_ids[-1] in member_ids):
+                    raise AuthorityError("physical authority and worktree source regions overlap")
+
+    def assert_regions_disjoint(self, region: list[dict], authority: list[dict], *, future: bool) -> None:
+        """Refuse unless two chains are proven disjoint across units.
+
+        Both sides are expanded to their non-overlay regions first. Two
+        expanded regions on different units share no file, because a file
+        belongs to exactly one superblock and neither side is an overlay
+        view any more. Two expanded regions on one unit are compared by
+        projection in both directions. The future flag applies only to a
+        pair whose right side is the authority chain itself; layer
+        regions exist whether or not the authority path does, so their
+        pairs are compared in both directions unconditionally.
+        """
+        for left in self.layer_regions(region):
+            for right in self.layer_regions(authority):
+                left_row, right_row = self.row(left[-1]), self.row(right[-1])
+                if (left_row["filesystem"], left_row["device"]) != (right_row["filesystem"], right_row["device"]):
+                    continue
+                self.assert_projected_disjoint(
+                    left, right, future=future and right is authority)
+
     def recheck(self) -> None:
         for path, node in self.nodes.items():
             parent = None if path == Path("/") else self.nodes[path.parent]
@@ -694,28 +823,15 @@ def reject_mount_alias(worktree: Path, protected: Path, rows: list[dict]) -> Non
             region_row = view.row(region[-1])
             if (region_row["filesystem"], region_row["device"]) != (am["filesystem"], am["device"]):
                 if "overlay" in (region_row["filesystem"], am["filesystem"]):
-                    # A region in a different unit than an overlay authority,
-                    # or an overlay region beside another kind, can still
-                    # share files with the other side through the overlay's
-                    # base layers. That separation is unproven until the
-                    # base-layer proof exists, so it refuses here.
-                    raise AuthorityError("overlay base-layer separation is unproven")
+                    # A region in a different unit than an overlay
+                    # authority, or an overlay region beside another
+                    # kind, can still share files with the other side
+                    # through the overlay's base layers. That separation
+                    # is proven through the layers themselves, or not
+                    # at all.
+                    view.assert_regions_disjoint(region, authority, future=future)
                 continue
-            authorities = view.projected(authority, peers=[region])
-            authority_roots = view.last_roots
-            reachable = view.projected(region, peers=[authority])
-            if am["filesystem"] == "btrfs" and authority[-1].get("subvolume") != region[-1].get("subvolume") \
-                    and not authority_roots & view.last_roots:
-                # Different terminal subvolumes are separate coordinate
-                # spaces. Without one shared projection root that compared
-                # both sides, separation is unproven, not established.
-                raise AuthorityError("btrfs source regions lack a shared projection")
-            for source in authorities:
-                for member in reachable:
-                    authority_ids = [view.identity(node, namespace=False) for node in source]
-                    member_ids = [view.identity(node, namespace=False) for node in member]
-                    if member_ids[-1] in authority_ids or (not future and authority_ids[-1] in member_ids):
-                        raise AuthorityError("physical authority and worktree source regions overlap")
+            view.assert_projected_disjoint(region, authority, future=future)
         # Pinned namespace paths are rechecked on context exit. Mountview changes
         # also refuse before this placement proof can be used for an effect.
         if mount_view() != rows:
