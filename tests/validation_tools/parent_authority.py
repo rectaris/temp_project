@@ -8,7 +8,7 @@ import os
 import json
 import stat
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import tempfile
 import unittest
@@ -102,10 +102,14 @@ class SyntheticPhysicalView:
     """
 
     def __init__(self, real_class, rows, *, real=True, backing_device=None,
-                 fold=False, missing=(), errors=(), equivalents=None):
+                 fold=False, missing=(), errors=(), equivalents=None, subvolumes=None):
         self.error_type = real_class.__init__.__globals__["AuthorityError"]
         self.rows, self.nodes, self.missing = rows, {}, set()
         self.real, self.fold = real, fold
+        # Declared btrfs subvolume boundaries, keyed by filesystem coordinate
+        # prefix. A coordinate not under any prefix belongs to the subvolume
+        # its covering mount row declares.
+        self.subvolumes = {str(key): value for key, value in (subvolumes or {}).items()}
         if real and backing_device is None:
             raise ValueError("host-backed fixtures require an independent device")
         self.backing_device = backing_device
@@ -123,6 +127,17 @@ class SyntheticPhysicalView:
     def canonical(self, path):
         parts = [self.equivalents.get(part, part.lower() if self.fold else part) for part in path.parts]
         return Path(*parts)
+
+    def subvolume_for(self, row, coordinate):
+        best = None
+        for prefix, subvolume in self.subvolumes.items():
+            point = PurePosixPath(prefix)
+            if coordinate == point or point in coordinate.parents:
+                if best is None or len(point.parts) > len(best[0].parts):
+                    best = (point, subvolume)
+        if best is not None:
+            return best[1], coordinate.relative_to(best[0])
+        return row["subvolid"], coordinate.relative_to(row["root"])
 
     def node(self, path):
         from types import SimpleNamespace
@@ -145,6 +160,7 @@ class SyntheticPhysicalView:
         row = max(candidates, key=lambda r: (len(r["point"].parts), int(r["id"])))
         coordinate = self.canonical(row["root"] / canonical.relative_to(self.canonical(row["point"]))) if row["root"] is not None else Path("/opaque") / row["id"]
         device = os.makedev(*row["device"])
+        subvolume = None
         kind = stat.S_IFDIR
         if row["filesystem"] == "nsfs" or path.name.endswith(".txt"):
             kind = stat.S_IFREG
@@ -157,9 +173,18 @@ class SyntheticPhysicalView:
             if kind == stat.S_IFLNK:
                 raise self.error_type("synthetic symlink path")
         else:
-            inode = self.inodes.setdefault((row["device"], str(coordinate)), len(self.inodes) + 1)
+            if row["filesystem"] == "btrfs":
+                subvolume, relative = self.subvolume_for(row, coordinate)
+                inode = self.inodes.setdefault(
+                    (row["device"], subvolume, str(relative)), len(self.inodes) + 1)
+                device = os.makedev(240, subvolume)
+            else:
+                inode = self.inodes.setdefault((row["device"], str(coordinate)), len(self.inodes) + 1)
         node = {"fd": -1, "info": SimpleNamespace(st_dev=device, st_ino=inode, st_mode=kind | 0o700),
                 "mount_id": row["id"], "path": path}
+        if row["filesystem"] == "btrfs":
+            node["subvolume"] = subvolume
+            node["unit"] = row["device"]
         self.nodes[path] = node
         return node
 
@@ -903,6 +928,107 @@ class ParentAuthorityTest(unittest.TestCase):
                     else:
                         self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
 
+    def test_btrfs_alias_counterexample_matrix(self) -> None:
+        # A25-A40 use synthetic btrfs rows. A node's subvolume is declared by
+        # filesystem coordinate prefix; an undeclared coordinate belongs to
+        # the subvolume its covering mount row declares. Inode numbers are
+        # interned per (row device, subvolume, path within the subvolume),
+        # so equal relative names in different subvolumes share a name but
+        # never an identity.
+        anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
+        base = "1 0 0:96 / / rw - btrfs fixture rw,subvolid=5,subvol=/\n"
+        cases = [
+            # A25: sibling directories in one subvolume, row device differs
+            # from every descriptor device: permit.
+            ("A25", base, "/tree/repo", "/tree/parent/bundle", "", False,
+             {"/tree": 256}),
+            # A26: a bind of an authority subtree into the worktree: refuse.
+            ("A26", base, "/tree/repo", "/tree/parent/bundle",
+             "2 1 0:96 /tree/parent/bundle/tree /tree/repo/control rw - btrfs fixture rw,subvolid=256,subvol=/tree/parent\n",
+             True, {"/tree": 256}),
+            # A27: a child subvolume of the worktree mounted outside as the
+            # authority: refuse.
+            ("A27", base, "/tree/repo", "/tree/parent/bundle",
+             "2 1 0:96 /tree/repo/sub /tree/parent/bundle rw - btrfs fixture rw,subvolid=300,subvol=/tree/repo/sub\n",
+             True, {"/tree": 256, "/tree/repo/sub": 300}),
+            # A28: A27 with the worktree and the authority exchanged: refuse.
+            ("A28", base, "/tree/parent/bundle", "/tree/repo/sub/evidence",
+             "2 1 0:96 /tree/repo/sub /tree/parent/bundle rw - btrfs fixture rw,subvolid=300,subvol=/tree/repo/sub\n",
+             True, {"/tree": 256, "/tree/repo/sub": 300}),
+            # A29: the authority sits in a child subvolume of the worktree
+            # whose transition appears in no mount row: refuse.
+            ("A29", base, "/tree/repo", "/tree/repo/sub/bundle", "", True,
+             {"/tree": 256, "/tree/repo/sub": 300}),
+            # A30: sibling subvolumes whose relative names coincide; the
+            # subvolume component separates the identities: permit.
+            ("A30", base, "/vol1/dir", "/vol2/dir", "", False,
+             {"/vol1": 256, "/vol2": 257}),
+            # A31: a snapshot subvolume shares blocks with its origin but is
+            # placed independently of the authority: permit.
+            ("A31", base, "/snap/dir", "/tree/parent/bundle", "", False,
+             {"/snap": 400, "/tree": 256}),
+            # A32: no full-filesystem root row, but one narrower mount covers
+            # both coordinates: permit.
+            ("A32", anchor, "/mnt/repo", "/mnt/parent/bundle",
+             "2 1 0:96 /data /mnt rw - btrfs fixture rw,subvolid=256,subvol=/data\n",
+             False, {}),
+            # A33: no full-filesystem root row and the two subvolumes are
+            # compared through disjoint mounts only: refuse.
+            ("A33", anchor, "/a/repo", "/b/bundle",
+             "2 1 0:96 /vol1 /a rw - btrfs fixture rw,subvolid=256,subvol=/vol1\n"
+             "3 1 0:96 /vol2 /b rw - btrfs fixture rw,subvolid=257,subvol=/vol2\n",
+             True, {}),
+            # A34: two binds with different roots reach the authority region,
+            # one of them as the worktree itself: refuse.
+            ("A34", base, "/tree/repo", "/tree/parent/bundle",
+             "2 1 0:96 /tree/parent/bundle /tree/repo rw - btrfs fixture rw,subvolid=256,subvol=/tree/parent\n"
+             "3 1 0:96 /tree/parent /mirror rw - btrfs fixture rw,subvolid=256,subvol=/tree\n",
+             True, {"/tree": 256}),
+            # A35: one authority file bind-mounted into the worktree: refuse.
+            ("A35", base, "/tree/repo", "/tree/parent/bundle",
+             "2 1 0:96 /tree/parent/bundle/policy.txt /tree/repo/control/file.txt rw - btrfs fixture rw,subvolid=256,subvol=/tree/parent\n",
+             True, {"/tree": 256}),
+            # A36: the measured subvolume at a mount root contradicts the
+            # subvolume its row declares: refuse.
+            ("A36", anchor, "/mnt/repo", "/mnt/parent/bundle",
+             "2 1 0:96 /data /mnt rw - btrfs fixture rw,subvolid=256,subvol=/data\n",
+             True, {"/data": 999}),
+            # A37: an alias bind as in A26. The proof never consults f_fsid,
+            # so differing f_fsid values cannot split this comparison: refuse.
+            ("A37", base, "/tree/repo", "/tree/parent/bundle",
+             "2 1 0:96 /tree/parent/bundle/tree /tree/repo/control rw - btrfs fixture rw,subvolid=256,subvol=/tree/parent\n",
+             True, {"/tree": 256}),
+            # A38: a different btrfs whose subvolume and relative names
+            # coincide with the worktree's filesystem: permit.
+            ("A38", base, "/repo", "/other/bundle",
+             "2 1 0:97 / /other rw - btrfs fixture rw,subvolid=256,subvol=/\n",
+             False, {}),
+            # A39: the subvolume measured in the filesystem tree at the end
+            # of the original path differs from the subvolume the bind row
+            # claims for the same place: refuse.
+            ("A39", base, "/tree/repo/sub/deep", "/tree/parent/bundle",
+             "2 1 0:96 /data/sub /tree/repo/sub rw - btrfs fixture rw,subvolid=300,subvol=/data/sub\n",
+             True, {"/tree": 256, "/data/sub": 301}),
+            # A40: a mounted subvolume entry inside the worktree whose row
+            # claims a subvolume identity that measurement contradicts, so
+            # the entry's identity cannot be verified: refuse.
+            ("A40", base, "/tree/repo", "/tree/parent/bundle",
+             "2 1 0:96 /tree/parent/bundle /tree/repo/vault rw - btrfs fixture rw,subvolid=401,subvol=/tree/parent/bundle\n",
+             True, {"/tree": 256, "/tree/parent/bundle": 400}),
+        ]
+        for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:
+            with self.subTest(case=case_id):
+                rows = self.module.parse_mount_view((root + extra).encode())
+                factory = lambda rows: SyntheticPhysicalView(
+                    self.real_view, rows, real=False, subvolumes=subvolumes)
+                with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                        patch.object(self.module, "mount_view", return_value=rows):
+                    if refuse:
+                        with self.assertRaises(self.module.AuthorityError):
+                            self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+                    else:
+                        self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+
     def test_operation_records_are_excluded_before_first_write(self) -> None:
         # A24: all exact operation records are excluded before the first write.
         device = f"{os.major(self.base.stat().st_dev)}:{os.minor(self.base.stat().st_dev)}"
@@ -1109,11 +1235,47 @@ class ParentAuthorityTest(unittest.TestCase):
         with patch.object(self.module, "subvolume_id", return_value=None):
             with self.assertRaises(self.module.AuthorityError):
                 view.verify_binding({"fd": -1, "info": info, "mount_id": "1", "path": Path("/other")}, rows[0])
-        # Binding alone does not admit the kind to the physical projection.
+        # With the btrfs projection in place, a bound btrfs node is admitted.
         root_node.pop("subvolume", None)
         with patch.object(self.module, "subvolume_id", return_value=256):
-            with self.assertRaises(self.module.AuthorityError):
-                view.row(root_node)
+            self.assertEqual(view.row(root_node), rows[0])
+
+    def test_recheck_accepts_unchanged_btrfs_binding(self) -> None:
+        # The descriptor recheck must identify a reopened btrfs descriptor
+        # the same way node() identified the pinned one: through the mount
+        # row's superblock device and the subvolume identity. Comparing the
+        # legacy (st_dev, st_ino, mount_id) tuple instead made every btrfs
+        # placement fail the recheck even when nothing had changed, because
+        # a btrfs descriptor device is per-subvolume. Substitution must
+        # still be detected, so a tampered recorded inode is refused.
+        from types import SimpleNamespace
+        rows = self.module.parse_mount_view(
+            b"1 0 0:96 / / rw - btrfs fixture rw,subvolid=256,subvol=/\n")
+        view = self.real_view(rows)
+        root, child = Path("/"), Path("/home")
+        if not child.is_dir() or child.is_symlink():
+            self.skipTest("a real directory child of the root is required")
+        try:
+            for path in (root, child):
+                fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+                view.nodes[path] = {"fd": fd, "info": os.fstat(fd), "mount_id": "1",
+                                    "path": path, "unit": rows[0]["device"]}
+
+            def descriptor(fd):
+                return os.fstat(fd), "1"
+
+            with patch.object(self.module, "subvolume_id", return_value=256), \
+                    patch.object(self.real_view, "descriptor", staticmethod(descriptor)):
+                view.recheck()
+                info = view.nodes[child]["info"]
+                view.nodes[child]["info"] = SimpleNamespace(
+                    st_dev=info.st_dev, st_ino=info.st_ino + 1, st_mode=info.st_mode)
+                with self.assertRaises(self.module.AuthorityError):
+                    view.recheck()
+        finally:
+            for node in view.nodes.values():
+                os.close(node["fd"])
+            view.nodes.clear()
 
     def test_overlay_binding_requires_matching_device(self) -> None:
         from types import SimpleNamespace
