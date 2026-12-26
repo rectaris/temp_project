@@ -623,7 +623,15 @@ class PhysicalView:
                              os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC,
                              **({} if parent is None else {"dir_fd": parent["fd"]}))
                 info, mount_id = self.descriptor(fd)
-                if (info.st_dev, info.st_ino, mount_id) != self.identity(node):
+                fresh = {"fd": fd, "info": info, "mount_id": mount_id, "path": path}
+                rows = [row for row in self.rows if row["id"] == mount_id]
+                if len(rows) == 1 and rows[0]["filesystem"] == "btrfs":
+                    # Mirror node(): a btrfs descriptor's coordinate unit is
+                    # the superblock device named by its mount row, so the
+                    # reopened descriptor must be identified the same way
+                    # before its identity can be compared with the pinned one.
+                    fresh["unit"] = rows[0]["device"]
+                if self.identity(fresh) != self.identity(node):
                     raise AuthorityError("physical path binding changed")
             except OSError as exc:
                 raise AuthorityError("physical path binding cannot be rechecked") from exc

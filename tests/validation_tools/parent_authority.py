@@ -1240,6 +1240,43 @@ class ParentAuthorityTest(unittest.TestCase):
         with patch.object(self.module, "subvolume_id", return_value=256):
             self.assertEqual(view.row(root_node), rows[0])
 
+    def test_recheck_accepts_unchanged_btrfs_binding(self) -> None:
+        # The descriptor recheck must identify a reopened btrfs descriptor
+        # the same way node() identified the pinned one: through the mount
+        # row's superblock device and the subvolume identity. Comparing the
+        # legacy (st_dev, st_ino, mount_id) tuple instead made every btrfs
+        # placement fail the recheck even when nothing had changed, because
+        # a btrfs descriptor device is per-subvolume. Substitution must
+        # still be detected, so a tampered recorded inode is refused.
+        from types import SimpleNamespace
+        rows = self.module.parse_mount_view(
+            b"1 0 0:96 / / rw - btrfs fixture rw,subvolid=256,subvol=/\n")
+        view = self.real_view(rows)
+        root, child = Path("/"), Path("/home")
+        if not child.is_dir() or child.is_symlink():
+            self.skipTest("a real directory child of the root is required")
+        try:
+            for path in (root, child):
+                fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+                view.nodes[path] = {"fd": fd, "info": os.fstat(fd), "mount_id": "1",
+                                    "path": path, "unit": rows[0]["device"]}
+
+            def descriptor(fd):
+                return os.fstat(fd), "1"
+
+            with patch.object(self.module, "subvolume_id", return_value=256), \
+                    patch.object(self.real_view, "descriptor", staticmethod(descriptor)):
+                view.recheck()
+                info = view.nodes[child]["info"]
+                view.nodes[child]["info"] = SimpleNamespace(
+                    st_dev=info.st_dev, st_ino=info.st_ino + 1, st_mode=info.st_mode)
+                with self.assertRaises(self.module.AuthorityError):
+                    view.recheck()
+        finally:
+            for node in view.nodes.values():
+                os.close(node["fd"])
+            view.nodes.clear()
+
     def test_overlay_binding_requires_matching_device(self) -> None:
         from types import SimpleNamespace
         rows = self.module.parse_mount_view(
