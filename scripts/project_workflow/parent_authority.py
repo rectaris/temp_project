@@ -8,6 +8,7 @@ the same OS user. Native registration and member admission belong to integration
 from __future__ import annotations
 
 import argparse
+import ctypes
 import errno
 import fcntl
 import hashlib
@@ -30,6 +31,34 @@ MAX_TOTAL = 256 * 1024 * 1024
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 OPERATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+# Filesystem kinds whose mount row device and descriptor device always agree
+# and whose inode numbers are unique within that one device. Other kinds bind
+# through their own rules in PhysicalView.verify_binding and are admitted to
+# the physical projection only once their projection proof exists.
+LEGACY_FILESYSTEMS = frozenset({"ext4", "xfs", "tmpfs"})
+STATX_SUBVOL = 0x00008000
+STATX_BASIC = 0x000007FF
+
+
+def subvolume_id(fd: int) -> int | None:
+    """Return the statx subvolume identity of a pinned descriptor, if any.
+
+    The value is meaningful only for filesystems that expose one (btrfs);
+    callers combine it with the mount row's filesystem kind and never treat
+    its presence alone as evidence of kind. None means the kernel did not
+    supply the field, which callers treat as unavailable evidence.
+    """
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        buffer = ctypes.create_string_buffer(256)
+        if libc.statx(fd, b"", 0x1000, STATX_BASIC | STATX_SUBVOL, buffer):
+            return None
+        mask = ctypes.c_uint32.from_buffer(buffer, 0).value
+        if not mask & STATX_SUBVOL:
+            return None
+        return ctypes.c_uint64.from_buffer(buffer, 160).value
+    except (AttributeError, OSError, ValueError):
+        return None
 
 
 class AuthorityError(ValueError):
@@ -334,10 +363,19 @@ def parse_mount_view(raw: bytes) -> list[dict]:
         handle = re.fullmatch(r"[a-z][a-z0-9_]{0,63}:\[([1-9][0-9]{0,19})\]", fields[3])
         opaque = (filesystem == "nsfs" and handle is not None
                   and int(handle[1]) <= 2**64 - 1)
+        # A btrfs mount row names the mounted subvolume in its super options.
+        # The row device is the superblock device, while a descriptor's device
+        # is per-subvolume, so binding needs the declared subvolume identity.
+        subvolid = None
+        if filesystem == "btrfs":
+            match = re.search(r"(?:^|,)subvolid=([0-9]+)(?:,|$)", fields[separator + 3])
+            if match is not None:
+                subvolid = int(match.group(1))
         rows.append({"id": fields[0], "device": tuple(map(int, fields[2].split(":"))),
                      "root": None if opaque else decode(fields[3]),
                      "point": decode(fields[4]), "filesystem": filesystem,
-                     "parent": fields[1], "source": fields[separator + 2]})
+                     "parent": fields[1], "source": fields[separator + 2],
+                     "subvolid": subvolid})
     return rows
 
 
@@ -419,17 +457,73 @@ class PhysicalView:
         return result
 
     @staticmethod
+    def file_identity(node: dict) -> tuple:
+        """Identity of the file itself, within its coordinate unit.
+
+        For the legacy kinds and for one overlay view this is the descriptor
+        device and inode number. Filesystem kinds whose descriptor device is
+        not the coordinate unit (btrfs) extend this through verify_binding,
+        which records the extra component on the node before identities are
+        compared.
+        """
+        info = node["info"]
+        return (info.st_dev, info.st_ino)
+
+    @staticmethod
     def identity(node: dict, *, namespace: bool = True) -> tuple:
         info = node["info"]
         return (info.st_dev, info.st_ino, node["mount_id"] if namespace else None)
 
-    def row(self, node: dict, *, physical: bool = True) -> dict:
+    def mount_row(self, node: dict) -> dict:
+        """The one snapshot row the descriptor's mount identity names."""
         rows = [row for row in self.rows if row["id"] == node["mount_id"]]
-        info = node["info"]
-        if len(rows) != 1 or rows[0]["device"] != (os.major(info.st_dev), os.minor(info.st_dev)):
+        if len(rows) != 1:
             raise AuthorityError("descriptor mount and snapshot identity differ")
-        row = rows[0]
-        if physical and (row["filesystem"] not in {"ext4", "xfs", "tmpfs"} or row["root"] is None):
+        return rows[0]
+
+    def subvolume(self, node: dict) -> int | None:
+        if "subvolume" not in node:
+            node["subvolume"] = subvolume_id(node["fd"])
+        return node["subvolume"]
+
+    def verify_binding(self, node: dict, row: dict) -> None:
+        """Bind a pinned descriptor to its mount row, per filesystem kind.
+
+        The descriptor device and the row device are the same value only for
+        the legacy kinds and for overlay directories. A btrfs descriptor's
+        device is per-subvolume while the row device is the superblock
+        device, so btrfs binds through the subvolume identity instead: at
+        the mount point it must equal the subvolume the row declares, and
+        below the mount point the descriptor's own subvolume is recorded on
+        the node for later identity comparisons.
+        """
+        info = node["info"]
+        device = (os.major(info.st_dev), os.minor(info.st_dev))
+        kind = row["filesystem"]
+        if row["root"] is None:
+            raise AuthorityError("unsupported physical filesystem view")
+        if kind in LEGACY_FILESYSTEMS:
+            if row["device"] != device:
+                raise AuthorityError("descriptor mount and snapshot identity differ")
+            return
+        if kind == "btrfs":
+            subvolume = self.subvolume(node)
+            if subvolume is None:
+                raise AuthorityError("btrfs subvolume identity is unavailable")
+            if node["path"] == Path(row["point"]):
+                if row["subvolid"] is None or subvolume != row["subvolid"]:
+                    raise AuthorityError("descriptor mount and snapshot identity differ")
+            return
+        if kind == "overlay":
+            if row["device"] != device:
+                raise AuthorityError("descriptor mount and snapshot identity differ")
+            return
+        raise AuthorityError("unsupported physical filesystem view")
+
+    def row(self, node: dict, *, physical: bool = True) -> dict:
+        row = self.mount_row(node)
+        self.verify_binding(node, row)
+        if physical and row["filesystem"] not in LEGACY_FILESYSTEMS:
             raise AuthorityError("unsupported physical filesystem view")
         return row
 
