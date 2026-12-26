@@ -503,6 +503,7 @@
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_overlay_alias_counterexample_matrix", "seconds": 0.05, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_overlay_base_layer_counterexample_matrix", "seconds": 0.05, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_overlay_binding_requires_matching_device", "seconds": 0.01, "shard": "shard-3"},
+    {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_overlay_layer_region_comparisons_are_deduplicated", "seconds": 0.33, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_overlay_non_directory_layer_device_verification", "seconds": 0.01, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_owned_reader_bounds_metadata_parent_walk_and_fd_release", "seconds": 0.026, "shard": "shard-6"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_persistence_dependency_order_and_recovered_bytes_resync", "seconds": 0.19, "shard": "shard-3"},
