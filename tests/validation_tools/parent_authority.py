@@ -1156,8 +1156,12 @@ class ParentAuthorityTest(unittest.TestCase):
         # to the regions of its declared base layers and every pair is
         # compared, so a permit requires every layer region to be proven
         # disjoint from the other side. N01/N02 cover the nested-overlay
-        # recursion the design requires, and M01 covers a declared layer
-        # path that cannot be opened in this namespace.
+        # recursion the design requires, M01 covers a declared layer
+        # path that cannot be opened in this namespace, M02/M03 cover a
+        # layer path overmounted after the overlay appeared versus a
+        # layer mount that was already there, and P01-P03 cover the
+        # lowerdir+ declaration form and an escaped colon inside a
+        # lower layer path.
         anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
         layers = "lowerdir=/layers/lower,upperdir=/layers/upper,workdir=/layers/work"
         cases = [
@@ -1181,21 +1185,62 @@ class ParentAuthorityTest(unittest.TestCase):
              f"2 1 0:50 / /v rw - overlay fixture rw,{layers}\n",
              False, {"/tree": 256}),
             # N01: the authority overlay's layers sit on a second overlay
-            # whose own layers are all proven disjoint: permit.
+            # whose own layers are all proven disjoint: permit. The
+            # second overlay's row carries the smaller mount id: mount
+            # ids order mounts by appearance, and the overlay at /v can
+            # only name layers on a mount that was already there.
             ("N01", anchor, "/repo", "/v/parent/bundle",
-             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/mid/lower,upperdir=/mid/upper,workdir=/mid/work\n"
-             "3 1 0:51 / /mid rw - overlay fixture rw,lowerdir=/deep/lower,upperdir=/deep/upper,workdir=/deep/work\n",
+             "3 1 0:50 / /v rw - overlay fixture rw,lowerdir=/mid/lower,upperdir=/mid/upper,workdir=/mid/work\n"
+             "2 1 0:51 / /mid rw - overlay fixture rw,lowerdir=/deep/lower,upperdir=/deep/upper,workdir=/deep/work\n",
              False, {}),
             # N02: as N01, but the second overlay's upper layer is inside
             # the worktree: refuse.
             ("N02", anchor, "/repo", "/v/parent/bundle",
-             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/mid/lower,upperdir=/mid/upper,workdir=/mid/work\n"
-             "3 1 0:51 / /mid rw - overlay fixture rw,lowerdir=/deep/lower,upperdir=/repo/upper,workdir=/deep/work\n",
+             "3 1 0:50 / /v rw - overlay fixture rw,lowerdir=/mid/lower,upperdir=/mid/upper,workdir=/mid/work\n"
+             "2 1 0:51 / /mid rw - overlay fixture rw,lowerdir=/deep/lower,upperdir=/repo/upper,workdir=/deep/work\n",
              True, {}),
             # M01: a declared layer path cannot be opened in this
             # namespace, so the correspondence is unverifiable: refuse.
             ("M01", anchor, "/repo", "/v/parent/bundle",
              "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/layers/lower,upperdir=/gone/upper,workdir=/layers/work\n",
+             True, {}),
+            # M02: an unrelated tmpfs mounted at the declared lower
+            # layer's own path after the overlay appeared replaces what
+            # the reopened name resolves to, while the overlay still
+            # references the original directory: the layer
+            # correspondence is unproven, so refuse even though the
+            # replacement's region is disjoint from the worktree.
+            ("M02", anchor, "/repo", "/v/parent/bundle",
+             f"2 1 0:50 / /v rw - overlay fixture rw,{layers}\n"
+             "4 1 0:28 / /layers/lower rw - tmpfs fixture rw\n",
+             True, {}),
+            # M03: the declared lower layer is itself a mount that was
+            # already there before the overlay appeared (smaller mount
+            # id), and every layer region is disjoint: permit.
+            ("M03", anchor, "/repo", "/v/parent/bundle",
+             "2 1 0:43 / /layers/lower rw - ext4 fixture rw\n"
+             f"3 1 0:50 / /v rw - overlay fixture rw,{layers}\n",
+             False, {}),
+            # P01: the newer mount interface reports the lower layer as
+            # lowerdir+=...; that layer is the worktree itself, so
+            # refuse. Ignoring the + form would check only the upper
+            # and work layers and permit.
+            ("P01", anchor, "/repo", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/repo,upperdir=/upper,workdir=/work\n",
+             True, {}),
+            # P02: as P01, but every layer reported through lowerdir+
+            # is disjoint from the worktree: permit.
+            ("P02", anchor, "/repo", "/v/parent/bundle",
+             f"2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/layers/lower,upperdir=/layers/upper,workdir=/layers/work\n",
+             False, {}),
+            # P03: the lower layer's path contains a literal colon,
+            # declared in the raw option text as /a\134:/b (the escape
+            # \134 is the backslash that escaped the colon). That layer
+            # is the worktree itself, so refuse; splitting the raw text
+            # on ':' would name the unrelated directories /a\ and /b
+            # instead and permit.
+            ("P03", anchor, "/a:/b", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/a\\134:/b,upperdir=/upper,workdir=/work\n",
              True, {}),
         ]
         for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:
@@ -1219,7 +1264,10 @@ class ParentAuthorityTest(unittest.TestCase):
             b"1 0 0:50 / / rw - overlay overlay rw,lowerdir=/lower1:/lower2,upperdir=/upper,workdir=/work,redirect_dir=on,metacopy=on\n"
             b"2 1 0:51 / /plain rw - overlay overlay ro,lowerdir=/only-lower\n"
             b"3 1 0:52 / /bare rw - overlay overlay rw\n"
-            b"4 1 0:42 / /ext rw - ext4 fixture rw\n")
+            b"4 1 0:42 / /ext rw - ext4 fixture rw\n"
+            b"5 1 0:53 / /plus rw - overlay overlay rw,lowerdir=/first,lowerdir+=/second:/third,upperdir=/upper,workdir=/work\n"
+            b"6 1 0:54 / /escaped rw - overlay overlay rw,lowerdir=/a\\134:/b,upperdir=/upper,workdir=/work\n"
+            b"7 1 0:55 / /plusupper rw - overlay overlay rw,lowerdir=/lower,upperdir+=/upper,workdir=/work\n")
         self.assertEqual(rows[0]["layers"], {
             "upper": PurePosixPath("/upper"),
             "lowers": [PurePosixPath("/lower1"), PurePosixPath("/lower2")],
@@ -1229,6 +1277,17 @@ class ParentAuthorityTest(unittest.TestCase):
             "work": None, "redirect": False, "metacopy": False})
         self.assertIsNone(rows[2]["layers"])
         self.assertIsNone(rows[3]["layers"])
+        # lowerdir+ layers are layers all the same, in order.
+        self.assertEqual(rows[4]["layers"], {
+            "upper": PurePosixPath("/upper"),
+            "lowers": [PurePosixPath("/first"), PurePosixPath("/second"), PurePosixPath("/third")],
+            "work": PurePosixPath("/work"), "redirect": False, "metacopy": False})
+        # \134 followed by ':' is one literal colon inside the path,
+        # not a separator between two layers.
+        self.assertEqual(rows[5]["layers"]["lowers"], [PurePosixPath("/a:/b")])
+        # An upperdir+ declaration has no interpretation here, so the
+        # row records no layers: the correspondence is unproven.
+        self.assertIsNone(rows[6]["layers"])
 
     def test_overlay_non_directory_layer_device_verification(self) -> None:
         # An overlay non-directory reporting a base-layer device is
