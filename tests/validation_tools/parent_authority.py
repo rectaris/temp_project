@@ -103,7 +103,7 @@ class SyntheticPhysicalView:
 
     def __init__(self, real_class, rows, *, real=True, backing_device=None,
                  fold=False, missing=(), errors=(), equivalents=None, subvolumes=None,
-                 devices=None):
+                 devices=None, aliases=None):
         self.error_type = real_class.__init__.__globals__["AuthorityError"]
         self.rows, self.nodes, self.missing = rows, {}, set()
         self.real, self.fold = real, fold
@@ -116,13 +116,18 @@ class SyntheticPhysicalView:
         # reports its covering row's device. This models an overlay
         # non-directory reporting a base-layer device instead of the view's.
         self.devices = {str(key): tuple(value) for key, value in (devices or {}).items()}
+        # Declared identity aliases: a coordinate interned under another
+        # coordinate's identity, modeling one underlying file reached at
+        # two coordinates (an overlay view path and its base-layer path).
+        self.aliases = {str(key): str(value) for key, value in (aliases or {}).items()}
         if real and backing_device is None:
             raise ValueError("host-backed fixtures require an independent device")
         self.backing_device = backing_device
         self.absent, self.errors = {Path(p) for p in missing}, {Path(p) for p in errors}
         self.equivalents = equivalents or {}
         self.opened, self.inodes = [], {}
-        for name in ["chain", "identity", "row", "mount_row", "verify_binding", "attachment", "coordinate", "projected"]:
+        for name in ["chain", "identity", "row", "mount_row", "verify_binding", "attachment", "coordinate", "projected",
+                     "layer_regions", "assert_projected_disjoint", "assert_regions_disjoint"]:
             setattr(self, name, getattr(real_class, name).__get__(self, type(self)) if name != "identity" else real_class.identity)
 
     def subvolume(self, node):
@@ -197,7 +202,9 @@ class SyntheticPhysicalView:
                 declared = self.device_for(coordinate)
                 if declared is not None:
                     device = os.makedev(*declared)
-                inode = self.inodes.setdefault((device, str(coordinate)), len(self.inodes) + 1)
+                inode = self.inodes.setdefault(
+                    (device, self.aliases.get(str(coordinate), str(coordinate))),
+                    len(self.inodes) + 1)
         node = {"fd": -1, "info": SimpleNamespace(st_dev=device, st_ino=inode, st_mode=kind | 0o700),
                 "mount_id": row["id"], "path": path}
         if row["filesystem"] == "btrfs":
@@ -1052,12 +1059,13 @@ class ParentAuthorityTest(unittest.TestCase):
         # sharing one (overlay, row device) unit; identities are interned
         # per (descriptor device, filesystem coordinate), so two views of
         # one overlay filesystem agree on identities while distinct
-        # coordinates never alias. This stage proves comparisons within one
-        # view. A comparison crossing between an overlay unit and any other
-        # unit refuses, because separation there depends on the overlay's
-        # base layers, whose proof is the next stage; the cross-unit cases
-        # below record the final expected outcomes so that stage cannot
-        # weaken them.
+        # coordinates never alias. Comparisons within one view are proven
+        # in the view. A comparison crossing between an overlay unit and
+        # any other unit is proven through the overlay's base layers: each
+        # side is expanded to its layer regions and every pair is compared.
+        # A layer that cannot be opened, an overlay whose layers are
+        # undeclared, and a layer correspondence left unproven by
+        # redirect_dir or metacopy all refuse.
         anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
         overlay = "lowerdir=/lower,upperdir=/upper,workdir=/work"
         cases = [
@@ -1100,12 +1108,13 @@ class ParentAuthorityTest(unittest.TestCase):
             # of 0 cannot change this outcome: permit.
             ("B31", "1 0 0:50 / / rw - overlay fixture rw," + overlay + "\n",
              "/repo", "/parent/bundle", "", False, {}, {}),
-            # B32: a different overlay whose base-layer correspondence is
-            # unknown. Equal f_fsid values cannot merge the comparison,
-            # because the proof never consults f_fsid: refuse.
+            # B32: a different overlay whose row declares no base layers,
+            # so its base-layer correspondence is unknown. Equal f_fsid
+            # values cannot merge the comparison, because the proof never
+            # consults f_fsid: refuse.
             ("B32", anchor, "/w/repo", "/v/parent/bundle",
              f"2 1 0:50 / /w rw - overlay fixture rw,{overlay}\n"
-             "3 1 0:51 / /v rw - overlay fixture rw,lowerdir=/other-lower,upperdir=/other-upper,workdir=/other-work\n",
+             "3 1 0:51 / /v rw - overlay fixture rw\n",
              True, {}, {}),
             # B33: the authority is a non-directory on an overlay whose
             # descriptor device names a base layer (0:99) rather than the
@@ -1141,6 +1150,275 @@ class ParentAuthorityTest(unittest.TestCase):
                             self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
                     else:
                         self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+
+    def test_overlay_base_layer_counterexample_matrix(self) -> None:
+        # The cross-unit half of the B series: an overlay side is expanded
+        # to the regions of its declared base layers and every pair is
+        # compared, so a permit requires every layer region to be proven
+        # disjoint from the other side. N01/N02 cover the nested-overlay
+        # recursion the design requires, M01 covers a declared layer
+        # path that cannot be opened in this namespace, M02/M03 cover a
+        # layer path overmounted after the overlay appeared versus a
+        # layer mount that was already there, and P01-P07 cover the
+        # lowerdir+ declaration form, an escaped colon inside a
+        # lower layer path, a literal colon inside a lowerdir+ path,
+        # a datadir+ layer the correspondence cannot account for,
+        # and escaped colons inside the upperdir and workdir paths.
+        anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
+        layers = "lowerdir=/layers/lower,upperdir=/layers/upper,workdir=/layers/work"
+        cases = [
+            # B25: the authority overlay's upper layer is bind-mounted
+            # into the worktree: refuse.
+            ("B25", anchor, "/repo", "/v/parent/bundle",
+             f"2 1 0:50 / /v rw - overlay fixture rw,{layers}\n"
+             "3 1 0:42 /layers/upper /repo/control rw - ext4 fixture rw\n",
+             True, {}),
+            # B26: an existing file in the authority overlay's lower layer
+            # is bind-mounted into the worktree: refuse.
+            ("B26", anchor, "/repo", "/v/parent/bundle",
+             f"2 1 0:50 / /v rw - overlay fixture rw,{layers}\n"
+             "3 1 0:42 /layers/lower/evidence.txt /repo/control/file.txt rw - ext4 fixture rw\n",
+             True, {}),
+            # B30: the worktree is on btrfs, the authority is on an
+            # overlay, and every base layer of that overlay is a region
+            # proven disjoint from the worktree: permit.
+            ("B30", "1 0 0:96 / / rw - btrfs fixture rw,subvolid=5,subvol=/\n",
+             "/tree/repo", "/v/parent/bundle",
+             f"2 1 0:50 / /v rw - overlay fixture rw,{layers}\n",
+             False, {"/tree": 256}),
+            # N01: the authority overlay's layers sit on a second overlay
+            # whose own layers are all proven disjoint: permit. The
+            # second overlay's row carries the smaller mount id: mount
+            # ids order mounts by appearance, and the overlay at /v can
+            # only name layers on a mount that was already there.
+            ("N01", anchor, "/repo", "/v/parent/bundle",
+             "3 1 0:50 / /v rw - overlay fixture rw,lowerdir=/mid/lower,upperdir=/mid/upper,workdir=/mid/work\n"
+             "2 1 0:51 / /mid rw - overlay fixture rw,lowerdir=/deep/lower,upperdir=/deep/upper,workdir=/deep/work\n",
+             False, {}),
+            # N02: as N01, but the second overlay's upper layer is inside
+            # the worktree: refuse.
+            ("N02", anchor, "/repo", "/v/parent/bundle",
+             "3 1 0:50 / /v rw - overlay fixture rw,lowerdir=/mid/lower,upperdir=/mid/upper,workdir=/mid/work\n"
+             "2 1 0:51 / /mid rw - overlay fixture rw,lowerdir=/deep/lower,upperdir=/repo/upper,workdir=/deep/work\n",
+             True, {}),
+            # M01: a declared layer path cannot be opened in this
+            # namespace, so the correspondence is unverifiable: refuse.
+            ("M01", anchor, "/repo", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/layers/lower,upperdir=/gone/upper,workdir=/layers/work\n",
+             True, {}),
+            # M02: an unrelated tmpfs mounted at the declared lower
+            # layer's own path after the overlay appeared replaces what
+            # the reopened name resolves to, while the overlay still
+            # references the original directory: the layer
+            # correspondence is unproven, so refuse even though the
+            # replacement's region is disjoint from the worktree.
+            ("M02", anchor, "/repo", "/v/parent/bundle",
+             f"2 1 0:50 / /v rw - overlay fixture rw,{layers}\n"
+             "4 1 0:28 / /layers/lower rw - tmpfs fixture rw\n",
+             True, {}),
+            # M03: the declared lower layer is itself a mount that was
+            # already there before the overlay appeared (smaller mount
+            # id), and every layer region is disjoint: permit.
+            ("M03", anchor, "/repo", "/v/parent/bundle",
+             "2 1 0:43 / /layers/lower rw - ext4 fixture rw\n"
+             f"3 1 0:50 / /v rw - overlay fixture rw,{layers}\n",
+             False, {}),
+            # P01: the newer mount interface reports the lower layer as
+            # lowerdir+=...; that layer is the worktree itself, so
+            # refuse. Ignoring the + form would check only the upper
+            # and work layers and permit.
+            ("P01", anchor, "/repo", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/repo,upperdir=/upper,workdir=/work\n",
+             True, {}),
+            # P02: as P01, but every layer reported through lowerdir+
+            # is disjoint from the worktree: permit.
+            ("P02", anchor, "/repo", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/layers/lower,upperdir=/layers/upper,workdir=/layers/work\n",
+             False, {}),
+            # P03: the lower layer's path contains a literal colon,
+            # declared in the raw option text as /a\134:/b (the escape
+            # \134 is the backslash that escaped the colon). That layer
+            # is the worktree itself, so refuse; splitting the raw text
+            # on ':' would name the unrelated directories /a\ and /b
+            # instead and permit.
+            ("P03", anchor, "/a:/b", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/a\\134:/b,upperdir=/upper,workdir=/work\n",
+             True, {}),
+            # P04: a lowerdir+ value is one literal pathname, not a
+            # colon-separated list: lowerdir+=/a:/b names the single
+            # directory /a:/b. That layer is the worktree itself, so
+            # refuse; splitting the value on ':' would name the
+            # unrelated directories /a and /b instead and permit.
+            ("P04", anchor, "/a:/b", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/a:/b,upperdir=/upper,workdir=/work\n",
+             True, {}),
+            # P05: a datadir+ layer supplies file contents under
+            # metacopy, which the kernel may enable by default without
+            # reporting metacopy=on. That layer is the worktree
+            # itself, so refuse; ignoring the datadir+ declaration
+            # would check only the named lower, upper and work layers
+            # and permit.
+            ("P05", anchor, "/repo", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/lower,datadir+=/repo,upperdir=/upper,workdir=/work\n",
+             True, {}),
+            # P06: the upperdir declaration carries a \134: sequence.
+            # Read as a string-based declaration it names /a:/b, read
+            # as a file-descriptor declaration it names /a\:/b, and
+            # the report does not say which form supplied the path,
+            # so the correspondence is unproven: refuse. Checking
+            # either single reading could name an unrelated directory
+            # and permit.
+            ("P06", anchor, "/a:/b", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/lower,upperdir=/a\\134:/b,workdir=/work\n",
+             True, {}),
+            # P07: as P06, but the ambiguous sequence is in the
+            # workdir declaration.
+            ("P07", anchor, "/a:/b", "/v/parent/bundle",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/lower,upperdir=/upper,workdir=/a\\134:/b\n",
+             True, {}),
+        ]
+        for case_id, root, worktree, authority, extra, refuse, subvolumes in cases:
+            with self.subTest(case=case_id):
+                rows = self.module.parse_mount_view((root + extra).encode())
+                # M01's unopenable layer is modeled through the synthetic
+                # error set: opening it raises before any identity is read.
+                factory = lambda rows: SyntheticPhysicalView(
+                    self.real_view, rows, real=False, subvolumes=subvolumes,
+                    errors=["/gone", "/gone/upper"] if case_id == "M01" else [])
+                with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                        patch.object(self.module, "mount_view", return_value=rows):
+                    if refuse:
+                        with self.assertRaises(self.module.AuthorityError):
+                            self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+                    else:
+                        self.module.reject_mount_alias(Path(worktree), Path(authority), rows)
+
+    def test_overlay_layer_region_comparisons_are_deduplicated(self) -> None:
+        # Two overlay levels on each side, with every lower directory
+        # of the outer overlays sitting on one shared nested overlay:
+        # expanding each lower directory re-expands that overlay's
+        # whole layer list, so without deduplication the pair
+        # comparison grows with the fourth power of the layer count.
+        # Each side is expanded once and equivalent terminal regions
+        # are deduplicated before the pairs are compared, so the
+        # projected comparisons stay at the distinct regions' product:
+        # per side, the nested overlay's ten lowers, its upper and
+        # work, and the outer overlay's own upper and work (14).
+        anchor = "1 0 0:42 / / rw - ext4 fixture rw\n"
+        deep_a = ":".join(f"/deepA/l{i}" for i in range(10))
+        deep_b = ":".join(f"/deepB/l{i}" for i in range(10))
+        mid_a = ":".join(f"/midA/l{i}" for i in range(10))
+        mid_b = ":".join(f"/midB/l{i}" for i in range(10))
+        rows = self.module.parse_mount_view((
+            anchor
+            + f"2 1 0:61 / /midA rw - overlay fixture rw,lowerdir={deep_a},upperdir=/deepA/upper,workdir=/deepA/work\n"
+            + f"3 1 0:51 / /midB rw - overlay fixture rw,lowerdir={deep_b},upperdir=/deepB/upper,workdir=/deepB/work\n"
+            + f"4 1 0:60 / /w rw - overlay fixture rw,lowerdir={mid_a},upperdir=/wup,workdir=/wwork\n"
+            + f"5 1 0:50 / /v rw - overlay fixture rw,lowerdir={mid_b},upperdir=/vup,workdir=/vwork\n"
+        ).encode())
+        created = []
+
+        def factory(rows_):
+            view = SyntheticPhysicalView(self.real_view, rows_, real=False)
+            original = view.assert_projected_disjoint
+            view.comparisons = 0
+
+            def counting(*args, **kwargs):
+                view.comparisons += 1
+                return original(*args, **kwargs)
+
+            view.assert_projected_disjoint = counting
+            created.append(view)
+            return view
+
+        with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                patch.object(self.module, "mount_view", return_value=rows):
+            self.module.reject_mount_alias(Path("/w/tree"), Path("/v/parent/bundle"), rows)
+        self.assertLessEqual(created[0].comparisons, 2 * 14 * 14)
+
+    def test_mount_parser_records_overlay_layers(self) -> None:
+        rows = self.module.parse_mount_view(
+            b"1 0 0:50 / / rw - overlay overlay rw,lowerdir=/lower1:/lower2,upperdir=/upper,workdir=/work,redirect_dir=on,metacopy=on\n"
+            b"2 1 0:51 / /plain rw - overlay overlay ro,lowerdir=/only-lower\n"
+            b"3 1 0:52 / /bare rw - overlay overlay rw\n"
+            b"4 1 0:42 / /ext rw - ext4 fixture rw\n"
+            b"5 1 0:53 / /plus rw - overlay overlay rw,lowerdir=/first,lowerdir+=/second:/third,upperdir=/upper,workdir=/work\n"
+            b"6 1 0:54 / /escaped rw - overlay overlay rw,lowerdir=/a\\134:/b,upperdir=/upper,workdir=/work\n"
+            b"7 1 0:55 / /plusupper rw - overlay overlay rw,lowerdir=/lower,upperdir+=/upper,workdir=/work\n"
+            b"8 1 0:56 / /data rw - overlay overlay rw,lowerdir=/lower,datadir+=/data,upperdir=/upper,workdir=/work\n"
+            b"9 1 0:57 / /escupper rw - overlay overlay rw,lowerdir=/lower,upperdir=/a\\134:/b,workdir=/w\\134:/x\n"
+            b"10 1 0:58 / /escback rw - overlay overlay rw,lowerdir=/lower,upperdir=/a\\134\\134b,workdir=/work\n"
+            b"11 1 0:59 / /escbad rw - overlay overlay rw,lowerdir=/lower,upperdir=/a\\134z,workdir=/work\n"
+            b"12 1 0:60 / /escspace rw - overlay overlay rw,lowerdir=/lower,upperdir=/a\\040b,workdir=/work\n")
+        self.assertEqual(rows[0]["layers"], {
+            "upper": PurePosixPath("/upper"),
+            "lowers": [PurePosixPath("/lower1"), PurePosixPath("/lower2")],
+            "work": PurePosixPath("/work"), "redirect": True, "metacopy": True})
+        self.assertEqual(rows[1]["layers"], {
+            "upper": None, "lowers": [PurePosixPath("/only-lower")],
+            "work": None, "redirect": False, "metacopy": False})
+        self.assertIsNone(rows[2]["layers"])
+        self.assertIsNone(rows[3]["layers"])
+        # A lowerdir+ value is one literal pathname, not a
+        # colon-separated list, so /second:/third stays a single
+        # layer; lowerdir+ layers are layers all the same, in order.
+        self.assertEqual(rows[4]["layers"], {
+            "upper": PurePosixPath("/upper"),
+            "lowers": [PurePosixPath("/first"), PurePosixPath("/second:/third")],
+            "work": PurePosixPath("/work"), "redirect": False, "metacopy": False})
+        # \134 followed by ':' is one literal colon inside the path,
+        # not a separator between two layers.
+        self.assertEqual(rows[5]["layers"]["lowers"], [PurePosixPath("/a:/b")])
+        # An upperdir+ declaration has no interpretation here, so the
+        # row records no layers: the correspondence is unproven.
+        self.assertIsNone(rows[6]["layers"])
+        # A datadir+ layer supplies file contents under metacopy,
+        # which may be the kernel default without a metacopy=on
+        # declaration, so the row records no layers either.
+        self.assertIsNone(rows[7]["layers"])
+        # An upperdir or workdir value reaches the kernel either as
+        # a string, whose report keeps the overlay escaping, or as a
+        # file descriptor, whose literal pathname is reported without
+        # it. A \134: sequence reads as /a:/b under the first form and
+        # as /a\:/b under the second, and the report does not say
+        # which form supplied the path, so the row records no layers:
+        # the correspondence is unproven.
+        self.assertIsNone(rows[8]["layers"])
+        # \134\134 is ambiguous the same way (one literal backslash
+        # versus two), so that row records no layers either.
+        self.assertIsNone(rows[9]["layers"])
+        # Any other use of \134 in a layer path cannot be interpreted
+        # reliably, so the row records no layers.
+        self.assertIsNone(rows[10]["layers"])
+        # An escape both readings decode the same way (here \040, a
+        # space) is not ambiguous, so the layers are recorded.
+        self.assertEqual(rows[11]["layers"]["upper"], PurePosixPath("/a b"))
+
+    def test_overlay_non_directory_layer_device_verification(self) -> None:
+        # An overlay non-directory reporting a base-layer device is
+        # admitted only when the file at the same view coordinate in a
+        # declared layer reproduces that device and inode. The synthetic
+        # alias declares that the view coordinate and the upper-layer
+        # coordinate are one underlying file; without the alias the layer
+        # file is a different file and binding refuses.
+        rows = self.module.parse_mount_view((
+            "1 0 0:42 / / rw - ext4 fixture rw\n"
+            "2 1 0:50 / /v rw - overlay fixture rw,lowerdir=/lower,upperdir=/upper,workdir=/work\n"
+        ).encode())
+        devices = {"/evidence.txt": (0, 99), "/upper/evidence.txt": (0, 99)}
+        for aliases, refuse in [({"/upper/evidence.txt": "/evidence.txt"}, False), ({}, True)]:
+            with self.subTest(aliases=aliases):
+                factory = lambda rows: SyntheticPhysicalView(
+                    self.real_view, rows, real=False, devices=devices, aliases=aliases)
+                with patch.object(self.module, "PhysicalView", side_effect=factory), \
+                        patch.object(self.module, "mount_view", return_value=rows):
+                    if refuse:
+                        with self.assertRaises(self.module.AuthorityError):
+                            self.module.reject_mount_alias(
+                                Path("/repo"), Path("/v/evidence.txt"), rows)
+                    else:
+                        self.module.reject_mount_alias(
+                            Path("/repo"), Path("/v/evidence.txt"), rows)
 
     def test_operation_records_are_excluded_before_first_write(self) -> None:
         # A24: all exact operation records are excluded before the first write.
