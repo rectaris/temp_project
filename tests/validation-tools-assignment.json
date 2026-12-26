@@ -510,6 +510,7 @@
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_subdirectory_and_nested_bind_views_refuse_all_entries", "seconds": 0.174, "shard": "shard-2"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_substituted_bound_lock_cannot_split_recovery_exclusion", "seconds": 0.194, "shard": "shard-6"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_subvolume_id_reports_only_kernel_supplied_values", "seconds": 0.03, "shard": "shard-3"},
+    {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_subvolume_id_uses_the_kernel_statx_subvol_mask", "seconds": 0.03, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_symlink_hardlink_and_nonregular_manifest_refuse", "seconds": 0.142, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_tracked_symlink_and_gitlink_are_not_materialized", "seconds": 0.098, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_unaccepted_candidate_and_dirty_product_do_not_supply_authority", "seconds": 0.185, "shard": "shard-4"},

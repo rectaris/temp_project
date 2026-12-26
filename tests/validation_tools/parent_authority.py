@@ -3,6 +3,7 @@
 from __future__ import annotations
 from contextlib import chdir
 
+import ctypes
 import os
 import json
 import stat
@@ -1183,6 +1184,32 @@ class ParentAuthorityTest(unittest.TestCase):
                 self.assertIsNotNone(value)
             else:
                 self.assertTrue(value is None or isinstance(value, int))
+
+    def test_subvolume_id_uses_the_kernel_statx_subvol_mask(self) -> None:
+        # The fake replaces libc's statx itself rather than subvolume_id,
+        # so the mask the implementation requests and accepts is checked
+        # against the real kernel contract: STATX_SUBVOL is 0x00008000,
+        # while 0x00000800 is STATX_BTIME and must not be read as one.
+        requested = []
+
+        class FakeLibc:
+            def __init__(self, response_mask, subvolume):
+                self.response_mask = response_mask
+                self.subvolume = subvolume
+
+            def statx(self, fd, path, flags, mask, buffer):
+                requested.append(mask)
+                ctypes.c_uint32.from_buffer(buffer, 0).value = self.response_mask
+                ctypes.c_uint64.from_buffer(buffer, 160).value = self.subvolume
+                return 0
+
+        with patch.object(self.module.ctypes, "CDLL",
+                          return_value=FakeLibc(0x00008000, 256)):
+            self.assertEqual(self.module.subvolume_id(0), 256)
+        self.assertTrue(requested[-1] & 0x00008000)
+        with patch.object(self.module.ctypes, "CDLL",
+                          return_value=FakeLibc(0x00000800, 256)):
+            self.assertIsNone(self.module.subvolume_id(0))
 
     def test_btrfs_binding_uses_subvolume_identity(self) -> None:
         from types import SimpleNamespace

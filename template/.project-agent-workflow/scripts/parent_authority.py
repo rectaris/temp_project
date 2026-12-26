@@ -39,7 +39,7 @@ LEGACY_FILESYSTEMS = frozenset({"ext4", "xfs", "tmpfs"})
 # Kinds admitted to the physical projection proof. A kind joins this set
 # only when its projection proof exists; binding alone never admits it.
 PROJECTION_FILESYSTEMS = LEGACY_FILESYSTEMS | {"btrfs"}
-STATX_SUBVOL = 0x00000800
+STATX_SUBVOL = 0x00008000
 STATX_BASIC = 0x000007FF
 
 
