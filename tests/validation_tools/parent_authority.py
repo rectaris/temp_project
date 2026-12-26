@@ -1016,6 +1016,18 @@ class ParentAuthorityTest(unittest.TestCase):
             self.assertEqual(row["device"], (os.major(raw.stat().st_dev), os.minor(raw.stat().st_dev)))
             self.assertEqual(view.identity(chain[-1], namespace=False)[:2], (raw.stat().st_dev, raw.stat().st_ino))
 
+    def test_mount_view_and_descriptor_read_self_proc_entries(self) -> None:
+        # A sandboxed pid namespace can omit the numeric /proc entry for the
+        # reading process itself while /proc/self stays available. The mount
+        # view and the descriptor metadata name the current process, so a
+        # process number with no /proc entry must not change either result.
+        rows = self.module.mount_view()
+        with patch.object(os, "getpid", return_value=999999999):
+            self.assertEqual(self.module.mount_view(), rows)
+            with self.real_view(rows) as view:
+                chain = view.chain(self.repo)
+                self.assertEqual(chain[-1]["path"], self.repo)
+
     def test_cli_rejects_operation_specific_extras_before_effects(self) -> None:
         common = ["--repository", str(self.repo), "--bundle", str(self.bundle),
                   "--accepted-commit", self.commit, "--accepted-ref", "refs/heads/dev"]

@@ -487,6 +487,7 @@
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_missing_host_capability_and_runtime_drift_refuse", "seconds": 0.179, "shard": "shard-4"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_missing_query_custody_refuses_before_child_start", "seconds": 0.021, "shard": "shard-5"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_mount_parser_and_physical_projection_fail_closed", "seconds": 0.033, "shard": "shard-3"},
+    {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_mount_view_and_descriptor_read_self_proc_entries", "seconds": 0.03, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_mount_view_change_refuses_before_publication", "seconds": 0.257, "shard": "shard-6"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_nonregular_inputs_refuse_without_waiting_in_all_roles", "seconds": 1.911, "shard": "shard-6"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_nsfs_exception_does_not_relax_mount_path_validation", "seconds": 0.022, "shard": "shard-3"},
