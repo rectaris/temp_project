@@ -424,14 +424,20 @@ def parse_mount_view(raw: bytes) -> list[dict]:
         return result
 
     def decode_layer_path(value: str) -> PurePosixPath:
-        # A single layer path (upperdir, workdir) carries the same
-        # overlay escaping as a lowerdir value, but no ':' inside it
-        # separates anything.
+        # A single layer path (upperdir, workdir) reaches the kernel
+        # either as a string, which mountinfo reports with the overlay
+        # escaping still in it, or as a file descriptor, whose literal
+        # pathname mountinfo reports without that escaping. The report
+        # does not say which form supplied the path, so a value whose
+        # overlay reading and literal reading name different
+        # directories is ambiguous: refuse the record rather than
+        # check an unrelated directory. Where the readings agree, the
+        # named directory is the same either way.
         text = scan_overlay_escapes(value, split=False)[0]
-        path = PurePosixPath(text)
-        if not path.is_absolute() or ".." in path.parts:
-            raise AuthorityError("invalid mount path")
-        return path
+        literal = decode(value)
+        if PurePosixPath(text) != literal:
+            raise AuthorityError("ambiguous overlay layer path")
+        return literal
 
     def overlay_layers(options: str) -> dict | None:
         # The super options of an overlay row declare its base layers.
@@ -442,10 +448,12 @@ def parse_mount_view(raw: bytes) -> list[dict]:
         # comparison consults. redirect_dir and metacopy let the view
         # present a file under a different layer coordinate than its
         # path names, so either one also leaves the correspondence
-        # unproven at this stage. The string-based declarations
-        # (lowerdir, upperdir, workdir) resolve through the overlay
-        # escaping described in scan_overlay_escapes, while mountinfo
-        # preserves the supplied strings. The newer mount interface
+        # unproven at this stage. A lowerdir value resolves through
+        # the overlay escaping described in scan_overlay_escapes,
+        # while mountinfo preserves the supplied strings; an upperdir
+        # or workdir value must in addition read the same under the
+        # literal interpretation a file-descriptor declaration would
+        # report, as decode_layer_path describes. The newer mount interface
         # reports additional lower layers as lowerdir+=... instead of
         # extending lowerdir=...; each such value is one literal
         # pathname the kernel resolves without overlay unescaping,
@@ -833,7 +841,8 @@ class PhysicalView:
     def assert_regions_disjoint(self, region: list[dict], authority: list[dict], *, future: bool) -> None:
         """Refuse unless two chains are proven disjoint across units.
 
-        Both sides are expanded to their non-overlay regions first. Two
+        Both sides are expanded to their non-overlay regions first,
+        once each, with equivalent regions deduplicated. Two
         expanded regions on different units share no file, because a file
         belongs to exactly one superblock and neither side is an overlay
         view any more. Two expanded regions on one unit are compared by
@@ -842,8 +851,10 @@ class PhysicalView:
         regions exist whether or not the authority path does, so their
         pairs are compared in both directions unconditionally.
         """
-        for left in self.layer_regions(region):
-            for right in self.layer_regions(authority):
+        left_regions = distinct_regions(self.layer_regions(region))
+        right_regions = distinct_regions(self.layer_regions(authority))
+        for left in left_regions:
+            for right in right_regions:
                 left_row, right_row = self.row(left[-1]), self.row(right[-1])
                 if (left_row["filesystem"], left_row["device"]) != (right_row["filesystem"], right_row["device"]):
                     continue
@@ -887,6 +898,25 @@ class PhysicalView:
                 if fd >= 0:
                     os.close(fd)
             raise AuthorityError("future physical target changed")
+
+
+def distinct_regions(regions: list[list[dict]]) -> list[list[dict]]:
+    """One copy of each equivalent region, in first-seen order.
+
+    Expanding one overlay layer that sits on a further overlay
+    re-expands that overlay's whole layer list, so the same terminal
+    region can appear many times in one expansion. Two chains over
+    the same node paths are the same region, so comparing one copy
+    of each pair proves the same separation as comparing every copy,
+    without the fourth-power growth in the number of comparisons.
+    """
+    seen, result = set(), []
+    for chain in regions:
+        key = tuple(node["path"] for node in chain)
+        if key not in seen:
+            seen.add(key)
+            result.append(chain)
+    return result
 
 
 def covering_mount(path: Path, rows: list[dict]) -> dict:
