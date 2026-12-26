@@ -1231,7 +1231,7 @@ class ParentAuthorityTest(unittest.TestCase):
             # P02: as P01, but every layer reported through lowerdir+
             # is disjoint from the worktree: permit.
             ("P02", anchor, "/repo", "/v/parent/bundle",
-             f"2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/layers/lower,upperdir=/layers/upper,workdir=/layers/work\n",
+             "2 1 0:50 / /v rw - overlay fixture rw,lowerdir+=/layers/lower,upperdir=/layers/upper,workdir=/layers/work\n",
              False, {}),
             # P03: the lower layer's path contains a literal colon,
             # declared in the raw option text as /a\134:/b (the escape
