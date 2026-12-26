@@ -395,7 +395,7 @@ def _trial_current_inputs(controller: ModuleType, root: Path, path: Path, run_id
                 or stored.get("schema_version") != controller.TRIAL_SCHEMA_VERSION
                 or stored.get("run_id") != run_id):
             raise PreparationError("preparation requires the named delegated-write trial execution")
-        state, _evidence = controller.trial_read_state(path, stored)
+        state, _evidence = controller.trial_read_state(path, stored, root=root)
         # Mirror trial_operation's unconditional repository check: the
         # published-policy branch below runs only when the policy values
         # differ and compares the two policy records with each other, so

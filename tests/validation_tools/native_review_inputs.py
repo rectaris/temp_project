@@ -1277,6 +1277,7 @@ for line in sys.stdin:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / "scripts/project_workflow" / name, destination)
         self.install_runner_standin(prefix / "run-sandboxed-plan-worker.py")
+        trial.register_control()
         state_path = str(trial.base / "trial.state")
         trial.cli("trial-init", state_path, "--run-id", "trial-run-1",
                   "--execution-policy", "docs/agent/delegation-policy.json",
