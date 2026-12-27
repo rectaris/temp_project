@@ -1,7 +1,7 @@
 # 受け皿の軽い形への移行 終結の実施: 試行の終結と移行の完了
 
 - Issue: #244（https://github.com/rectaris/temp_project/issues/244）
-- プルリクエスト: #245（https://github.com/rectaris/temp_project/pull/245）、#246（https://github.com/rectaris/temp_project/pull/246）、#247（https://github.com/rectaris/temp_project/pull/247）、#248（https://github.com/rectaris/temp_project/pull/248）、この記録のプルリクエスト（番号は作成後に追記）
+- プルリクエスト: #245（https://github.com/rectaris/temp_project/pull/245）、#246（https://github.com/rectaris/temp_project/pull/246）、#247（https://github.com/rectaris/temp_project/pull/247）、#248（https://github.com/rectaris/temp_project/pull/248）、#249（https://github.com/rectaris/temp_project/pull/249）
 - 完了日: 2026-12-27
 - 結果: 完了
 - 記録の種別: 通常

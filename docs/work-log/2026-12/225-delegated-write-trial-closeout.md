@@ -1,7 +1,7 @@
 # 書き込み委任の最初の試行の終結（方式の見直しによる中止）
 
 - Issue: #225（https://github.com/rectaris/temp_project/issues/225）
-- プルリクエスト: #226（https://github.com/rectaris/temp_project/pull/226、受け入れ記録の公開）、この記録のプルリクエスト（番号は作成後に追記）
+- プルリクエスト: #226（https://github.com/rectaris/temp_project/pull/226、受け入れ記録の公開）、#249（https://github.com/rectaris/temp_project/pull/249）
 - 完了日: 2026-12-27
 - 結果: 中止（方式の見直しによる中止。候補そのものの却下ではない）
 - 記録の種別: 通常
