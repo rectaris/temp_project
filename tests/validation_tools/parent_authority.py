@@ -609,6 +609,24 @@ class ParentAuthorityTest(unittest.TestCase):
                     self.module.external_destination(self.repo, worktree / "bundle")
         self.assertEqual(self.module.external_destination(self.repo, self.base / "outside"), self.base / "outside")
 
+    def test_review_evidence_destination_uses_write_authority_level(self) -> None:
+        # A destination inside a repository worktree is refused.
+        with self.assertRaises(self.module.AuthorityError):
+            self.module.review_evidence_destination(self.repo, self.repo / "evidence")
+        # A destination whose parent directory is group- or world-accessible
+        # is refused by the owned directory conditions.
+        open_parent = self.base / "open-parent"
+        open_parent.mkdir()
+        open_parent.chmod(0o755)
+        with self.assertRaises(self.module.AuthorityError):
+            self.module.review_evidence_destination(self.repo, open_parent / "evidence")
+        # The mount table is not consulted: even a view that cannot be read
+        # does not change the decision for an outside destination.
+        with patch.object(self.module, "mount_view", side_effect=self.module.AuthorityError("view unavailable")):
+            self.assertEqual(
+                self.module.review_evidence_destination(self.repo, self.base / "evidence"),
+                self.base / "evidence")
+
     def test_manifest_is_parsed_from_the_exact_pinned_read(self) -> None:
         result = self.materialize()
         manifest = self.bundle / "manifest.json"

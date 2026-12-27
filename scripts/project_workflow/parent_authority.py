@@ -1187,17 +1187,15 @@ def reject_mount_alias(worktree: Path, protected: Path, rows: list[dict]) -> Non
             raise AuthorityError("mount snapshot changed during physical observation")
 
 
-def external_destination(repo: Path, destination: Path) -> Path:
-    destination = plain_path(destination, exists=False)
-    owned_directory(destination.parent)
-    worktrees = [
+def _repository_worktrees(repo: Path) -> list[Path]:
+    return [
         Path(os.fsdecode(record.removeprefix(b"worktree "))).absolute()
         for record in git(repo, "worktree", "list", "--porcelain", "-z").split(b"\0")
         if record.startswith(b"worktree ")
     ]
-    rows = mount_view()
-    for worktree in worktrees:
-        reject_mount_alias(worktree, destination, rows)
+
+
+def _require_outside_worktrees(destination: Path, worktrees: list[Path]) -> None:
     for ancestor in (destination, *destination.parents):
         if not ancestor.exists():
             continue
@@ -1205,6 +1203,33 @@ def external_destination(repo: Path, destination: Path) -> Path:
             # Physical identity also covers case folding and alternate spellings.
             if ancestor.samefile(worktree):
                 raise AuthorityError("parent authority must be outside every repository worktree")
+
+
+def external_destination(repo: Path, destination: Path) -> Path:
+    destination = plain_path(destination, exists=False)
+    owned_directory(destination.parent)
+    worktrees = _repository_worktrees(repo)
+    rows = mount_view()
+    for worktree in worktrees:
+        reject_mount_alias(worktree, destination, rows)
+    _require_outside_worktrees(destination, worktrees)
+    return destination
+
+
+def review_evidence_destination(repo: Path, destination: Path) -> Path:
+    # The native review route's evidence destination is judged at the
+    # write-authority level (owner decision, vessel redesign stage 1):
+    # the destination is the exact path the parent designated, its
+    # parent directory must satisfy the owned directory conditions,
+    # and the destination must not be the same entity as any repository
+    # worktree. No physical separation proof over the mount table is
+    # required here; separation rests on the worker's writable scope
+    # excluding this destination, which the parent confirms before a
+    # delegation starts. The bundle and snapshot routes keep the
+    # physical proof through external_destination above.
+    destination = plain_path(destination, exists=False)
+    owned_directory(destination.parent)
+    _require_outside_worktrees(destination, _repository_worktrees(repo))
     return destination
 
 

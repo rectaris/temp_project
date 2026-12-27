@@ -20,8 +20,8 @@
       "seconds": 1189.272
     },
     "shard-5": {
-      "count": 176,
-      "seconds": 1190.383
+      "count": 177,
+      "seconds": 1191.186
     },
     "shard-6": {
       "count": 179,
@@ -31,8 +31,8 @@
   "source_commit": "6f853f5434ef68be3d8089fa457dbab58b6a68b2",
   "source_run": "49423748855",
   "split_prohibition_groups": [],
-  "total_count": 948,
-  "total_seconds": 7137.352
+  "total_count": 949,
+  "total_seconds": 7138.155
 },
   "entries": [
     {"id": "opencode_go_helpers.OpenCodeGoConfigurationTests.test_deep_json_and_oversized_integers_are_bounded_refusals_in_both_readers", "seconds": 0.004, "shard": "shard-5"},
@@ -510,6 +510,7 @@
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_physical_worktree_aliases_refuse_every_bundle_entry", "seconds": 0.163, "shard": "shard-2"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_query_success_and_deadline_terminate_owned_descendants", "seconds": 2.18, "shard": "shard-3"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_relative_repository_query_selects_the_same_commit", "seconds": 0.025, "shard": "shard-1"},
+    {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_review_evidence_destination_uses_write_authority_level", "seconds": 0.803, "shard": "shard-5"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_root_generated_modules_and_commands_are_identical", "seconds": 0.151, "shard": "shard-4"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_runtime_regular_sparse_growth_and_fifo_bounds", "seconds": 0.034, "shard": "shard-2"},
     {"id": "validation_tools.parent_authority.ParentAuthorityTest.test_serial_upgrade_preserves_old_bundle_and_run_identity", "seconds": 0.327, "shard": "shard-4"},

@@ -697,7 +697,7 @@ def dispatch(args: Any, inputs: Any) -> int:
             destination = Path(args.evidence_directory)
             if not destination.is_absolute():
                 raise ExecutionError("new private evidence directory must be an explicit absolute path")
-            reader.external_destination(root, destination)
+            reader.review_evidence_destination(root, destination)
             destination.mkdir(mode=0o700)
             reader.write_new(destination / "request.txt", request)
             reader.write_new(destination / "selection.json", resolution.stdout)
@@ -793,7 +793,7 @@ def collect(args: Any, inputs: Any) -> int:
             controller.necessity_task_binding(state["plan_path"], "comparing parent-owned native evidence")
         if not directory.is_absolute():
             raise ExecutionError("native evidence directory must retain its explicit absolute identity")
-        reader.external_destination(controller.repository_root(), directory)
+        reader.review_evidence_destination(controller.repository_root(), directory)
         packet = packet_from_request(controller, request.decode("utf-8"))
         expected = trial_binding(controller, state, record["state_path"], packet) if trial \
             else binding(controller, state, purpose, record["state_path"], record["lifecycle_state"], packet)
