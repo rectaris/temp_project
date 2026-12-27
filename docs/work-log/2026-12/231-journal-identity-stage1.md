@@ -1,7 +1,7 @@
 # 実行状態の記録ファイルの同一性の設計し直し 段階1: 制御コードの変更
 
-- Issue: #231（https://github.com/rectaris/temp_project/issues/231）
-- プルリクエスト: #232（https://github.com/rectaris/temp_project/pull/232）
+- Issue: [#231](https://github.com/rectaris/temp_project/issues/231)
+- プルリクエスト: [#232](https://github.com/rectaris/temp_project/pull/232)
 - 完了日: 2026-12-25
 - 結果: 完了
 - 記録の種別: 通常

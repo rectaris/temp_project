@@ -1,6 +1,7 @@
 # 受け皿の軽い形への移行 段階3: 検証の権威の保護範囲の算出を外し、終結の区分を足す
 
-- Issue: #244（https://github.com/rectaris/temp_project/issues/244）
+- Issue: [#244](https://github.com/rectaris/temp_project/issues/244)
+- プルリクエスト: [#247](https://github.com/rectaris/temp_project/pull/247)
 - 完了日: 2026-12-27
 - 結果: 実装が完了（プルリクエストのマージ待ち）
 - 記録の種別: 通常

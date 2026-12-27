@@ -1,7 +1,7 @@
 # 配置の確認の証明を btrfs と overlay へ広げる: 段階2（btrfs の投影）
 
-- Issue: #234（https://github.com/rectaris/temp_project/issues/234）
-- プルリクエスト: （作成後に記入する）
+- Issue: [#234](https://github.com/rectaris/temp_project/issues/234)
+- プルリクエスト: [#237](https://github.com/rectaris/temp_project/pull/237)
 - 完了日: 2026-12-26
 - 結果: 段階2が完了（全5段階のうちの2段階目。段階1のプルリクエストの上に重ねる）
 - 記録の種別: 通常

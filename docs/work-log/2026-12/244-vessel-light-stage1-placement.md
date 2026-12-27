@@ -1,6 +1,7 @@
 # 受け皿の軽い形への移行 段階1: レビューの証拠の宛先の確認を書き込み権限の水準へ下げる
 
-- Issue: #244（https://github.com/rectaris/temp_project/issues/244）
+- Issue: [#244](https://github.com/rectaris/temp_project/issues/244)
+- プルリクエスト: [#245](https://github.com/rectaris/temp_project/pull/245)
 - 完了日: 2026-12-27
 - 結果: 実装と実機での確認が完了（プルリクエストのマージ待ち）
 - 記録の種別: 通常

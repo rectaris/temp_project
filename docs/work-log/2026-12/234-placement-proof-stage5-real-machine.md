@@ -1,7 +1,7 @@
 # 配置の確認の証明を btrfs と overlay へ広げる: 段階5（実機での受け入れ確認）
 
-- Issue: #234（https://github.com/rectaris/temp_project/issues/234）
-- プルリクエスト: #241（https://github.com/rectaris/temp_project/pull/241）
+- Issue: [#234](https://github.com/rectaris/temp_project/issues/234)
+- プルリクエスト: [#241](https://github.com/rectaris/temp_project/pull/241)
 - 完了日: 2026-12-26
 - 結果: 段階5が完了（全5段階のうちの5段階目）
 - 記録の種別: 通常

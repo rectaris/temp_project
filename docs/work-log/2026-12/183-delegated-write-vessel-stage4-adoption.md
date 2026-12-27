@@ -1,6 +1,7 @@
 # 書き込み委任の受け皿 段階4: 採用の指定と方針の necessity-2 への切り替え
 
 - Issue: [#183](https://github.com/rectaris/temp_project/issues/183)
+- プルリクエスト: [#224](https://github.com/rectaris/temp_project/pull/224)
 - 完了日: 2026-12-24
 - 結果: 完了（段階4の指定どおりに方針を切り替えた。試行の許可は発効していない）
 
