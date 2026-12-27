@@ -7645,10 +7645,13 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         # failure and its single retry may each be recorded, and once
         # both are spent no further handoff is recorded for this
         # candidate, so validation cannot continue past the allowance
-        # by replacing the latest handoff.
+        # by replacing the latest handoff. The counter therefore
+        # counts both slots: the environment failure itself, and the
+        # one retry that follows it, whatever the retry's outcome —
+        # a passing retry has still spent the allowance.
         if work["environment_retries"] >= 2:
             raise StateError("trial environment validation retry allowance is exhausted")
-        if evidence["failure_classification"] == "environment":
+        if evidence["failure_classification"] == "environment" or work["environment_retries"]:
             work["environment_retries"] += 1
         if evidence["failure_classification"] == "content":
             # An authoritative content failure latches the diagnosis
@@ -7810,7 +7813,7 @@ def control_confirm_trial_position(root: Path, path: Path, state: dict[str, Any]
         raise StateError(
             "trial execution is not registered in the execution control record")
     work = state["current_work"]
-    reservations = work.get("trial_reservations") or {"initial": 0, "correction": 0}
+    reservations = work["reservations"]
     closed = trial_terminal(state)
     if (entry["approval_id"] != state["trial"]["approval_id"]
             or entry["state_path"] != str(path)
@@ -8059,7 +8062,7 @@ def control_sync_execution(record: dict[str, Any], state: dict[str, Any]) -> dic
     work = state["current_work"]
     entry["event_count"] = state["journal"]["event_count"]
     entry["event_chain_digest"] = state["event_chain_digest"]
-    reservations = work.get("trial_reservations") or {"initial": 0, "correction": 0}
+    reservations = work["reservations"]
     entry["initial_reservations"] = reservations["initial"]
     entry["correction_reservations"] = reservations["correction"]
     entry["accepted_commit"] = work["accepted_commit"]
@@ -9526,8 +9529,7 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 history_header_raw = handle.readline(
                     NECESSITY_EVENT_MAX_BYTES + 1)
             history_info = os.stat(history_journal)
-            history_counts = history_work.get("trial_reservations") or {
-                "initial": 0, "correction": 0}
+            history_counts = history_work["reservations"]
             record["executions"][legacy_entry["run_id"]] = {
                 "schema_version": TRIAL_SCHEMA_VERSION,
                 "approval_id": approval_id,
@@ -9577,7 +9579,7 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
         if replayed != state:
             raise StateError("trial state changed during migration")
         work = state["current_work"]
-        counts = work.get("trial_reservations") or {"initial": 0, "correction": 0}
+        counts = work["reservations"]
         journal_info = os.stat(journal)
         record["executions"][args.run_id] = {
             "schema_version": TRIAL_SCHEMA_VERSION,

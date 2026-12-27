@@ -5519,6 +5519,48 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                        "attestation_digest": digest("attestation")},
                       "handoff-after-allowance")
 
+    def test_trial_fold_environment_retry_consumed_by_passing_retry(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": False, "commands": [],
+                   "failure_classification": "environment",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-env-1")
+        self.assertEqual(state["current_work"]["environment_retries"], 1)
+        # The single permitted retry passes. Its outcome does not
+        # refund the allowance: the retry itself is the second and
+        # final handoff this candidate may record.
+        commands = [{"command": name, "exit_code": 0, "output_digest": digest(name)}
+                    for name in ("focused-check", "authoritative-check")]
+        self.fold(state, "validation_handoff_recorded",
+                  {"handoff_id": "handoff-2", "runner": "vps-fixture",
+                   "diff_digest": digest("diff-attempt-1"), "base_head": state["source_head"],
+                   "preflight_passed": True, "commands": commands,
+                   "failure_classification": "none",
+                   "attestation_digest": digest("attestation")},
+                  "handoff-retry-pass")
+        self.assertEqual(state["current_work"]["environment_retries"], 2)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      {"handoff_id": "handoff-3", "runner": "vps-fixture",
+                       "diff_digest": digest("diff-attempt-1"),
+                       "base_head": state["source_head"], "preflight_passed": True,
+                       "commands": commands, "failure_classification": "none",
+                       "attestation_digest": digest("attestation")},
+                      "handoff-after-passing-retry")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "validation_handoff_recorded",
+                      {"handoff_id": "handoff-4", "runner": "vps-fixture",
+                       "diff_digest": digest("diff-attempt-1"),
+                       "base_head": state["source_head"], "preflight_passed": False,
+                       "commands": [], "failure_classification": "environment",
+                       "attestation_digest": digest("attestation")},
+                      "handoff-env-after-passing-retry")
+
     def test_trial_fold_new_handoff_supersedes_ready_decision(self):
         state = self.make_trial_state()
         self.basis = ""
@@ -6058,6 +6100,31 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                     genesis_digest=digest("genesis-y"))
             registry = STATE_MODULE.trial_read_registry(clone)
         self.assertIn("trial-approval-x", registry["reservations"])
+
+    def test_trial_control_entry_records_reservation_counters(self):
+        # The control record's per-execution counters are what the
+        # position confirmation and the migration import read back:
+        # they must carry the trial's actual reservation consumption,
+        # not a permanent zero. Reserving the initial attempt syncs
+        # the entry in the same append commit, and the next append's
+        # confirmed read checks the position against the same
+        # counters, so the sync and the confirmation must agree.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        entry = self.read_control_entry()
+        self.assertEqual(entry["initial_reservations"], 0)
+        self.assertEqual(entry["correction_reservations"], 0)
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        entry = self.read_control_entry()
+        self.assertEqual(entry["initial_reservations"], 1)
+        self.assertEqual(entry["correction_reservations"], 0)
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        entry = self.read_control_entry()
+        self.assertEqual(entry["initial_reservations"], 1)
+        self.assertEqual(entry["correction_reservations"], 0)
 
     def test_trial_journal_replacement_with_same_content_is_accepted(self):
         # The journal file is replaced by a byte-identical copy (a new
