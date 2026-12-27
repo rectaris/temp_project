@@ -7817,23 +7817,24 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
 
 
 def control_confirm_trial_position(root: Path, path: Path, state: dict[str, Any], *,
-                                   header_raw: bytes, journal_stat: os.stat_result,
-                                   confirm_environment: bool) -> None:
+                                   header_raw: bytes) -> None:
     """Confirm a replayed trial against the control record (layer 2).
 
     The replay itself (layer 1) has already proven that the journal is
     one unbroken execution history whose prefix equals the published
     state. This layer binds that history to the repository's control
     record: the genesis, the event position, the reservation counters
-    and the closure must all agree with the record, and the journal
-    file's physical identity is judged per environment. Within one
-    boot generation the recorded (device, inode) pair must match
-    exactly; after a boot change the full layer 1 replay is the
-    revalidation, and only a caller holding the control lock may fix
-    the new physical identity into the record (confirm_environment).
-    A read-only caller accepts the position without fixing it.
+    and the closure must all agree with the record. The binding rests
+    on the content and the confirmed position alone. The entry's
+    physical field keeps the journal identity observed at genesis as
+    a record; no read judges it, so a journal whose environment has
+    changed, or whose file was replaced by a same-content copy, is
+    accepted on the strength of the replay and this position. The
+    protection against a rolled-back or replaced history is the
+    record's own location outside every workspace, together with a
+    missing record stopping normal operation.
     """
-    record_path, record = control_read_record(root)
+    _record_path, record = control_read_record(root)
     entry = record["executions"].get(state["run_id"])
     if entry is None:
         raise StateError(
@@ -7862,56 +7863,6 @@ def control_confirm_trial_position(root: Path, path: Path, state: dict[str, Any]
             or (entry["closed"] and not closed)):
         raise StateError(
             "trial reservation disagrees with the execution control record")
-    if control_confirm_trial_physical(
-            entry, state, journal_stat, fix_environment=confirm_environment):
-        control_write_record(record_path, record)
-
-
-def control_confirm_trial_physical(entry: dict[str, Any], state: dict[str, Any],
-                                   journal_stat: os.stat_result, *,
-                                   fix_environment: bool) -> bool:
-    """Judge one entry's journal physical identity (layer 2).
-
-    Within one boot generation the recorded (device, inode) pair must
-    match exactly. After a boot change the full layer 1 replay is the
-    revalidation: a caller that may fix the record appends the
-    environment change and stores the new pair on the entry, and this
-    returns True so the caller persists the record; any other caller
-    accepts the position without fixing it. Callers that advance a
-    confirmed position on a replay alone (the interrupted-append
-    recovery) must pass through here first, so a same-content
-    replacement at a different inode is refused instead of adopted.
-    """
-    physical = entry["physical"]
-    if physical is None:
-        raise StateError(
-            "trial genesis is not confirmed in the execution control record")
-    boot_id = current_boot_id()
-    if physical["boot_id"] == boot_id:
-        if (journal_stat.st_dev, journal_stat.st_ino) != (
-                physical["device"], physical["inode"]):
-            raise StateError(
-                "trial journal identity changed within the same environment")
-        return False
-    if not fix_environment:
-        return False
-    entry["environment_history"].append({
-        "at": utc_now_text(),
-        "from_boot_id": physical["boot_id"],
-        "to_boot_id": boot_id,
-        "from_device": physical["device"],
-        "from_inode": physical["inode"],
-        "to_device": journal_stat.st_dev,
-        "to_inode": journal_stat.st_ino,
-        "event_count": state["journal"]["event_count"],
-        "event_chain_digest": state["event_chain_digest"],
-    })
-    entry["physical"] = {
-        "boot_id": boot_id,
-        "device": journal_stat.st_dev,
-        "inode": journal_stat.st_ino,
-    }
-    return True
 
 
 def trial_registry_path(root: Path) -> Path:
@@ -8188,7 +8139,6 @@ def trial_publish(path: Path, state: dict[str, Any]) -> None:
 
 
 def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = None,
-                     confirm_environment: bool = False,
                      pending_event_id: str | None = None,
                      published_may_be_missing: bool = False) -> tuple[dict[str, Any], str]:
     trial_projection(stored)
@@ -8283,9 +8233,7 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
     elif necessity_private_read(path) != necessity_bytes(stored):
         raise StateError("trial projection changed while being read")
     if root is not None:
-        control_confirm_trial_position(
-            root, path, state, header_raw=first, journal_stat=before,
-            confirm_environment=confirm_environment)
+        control_confirm_trial_position(root, path, state, header_raw=first)
     evidence_digest = canonical_digest({"genesis": state["genesis_digest"],
                                       "leaf": state["event_chain_digest"]})
     return state, evidence_digest
@@ -8297,11 +8245,11 @@ def trial_append(path: Path, state: dict[str, Any], event: dict[str, Any], *,
 
     The per-event record file is created first; an identical record
     file left by an interrupted append is resumed, a different one
-    stops the operation. The journal is then opened once, its physical
-    identity and its recorded tip are verified on that handle against
-    the control record's confirmed position, and the event is appended
-    through the same handle, so no replacement can slip between the
-    check and the write.
+    stops the operation. The journal is then opened once, its recorded
+    content — the header, the event count and the chain tip — is
+    verified on that handle against the control record's confirmed
+    position, and the event is appended through the same handle, so
+    no replacement can slip between the check and the write.
     """
     raw = necessity_bytes(event)
     if len(raw) > NECESSITY_EVENT_MAX_BYTES:
@@ -8320,21 +8268,12 @@ def trial_append(path: Path, state: dict[str, Any], event: dict[str, Any], *,
         atomic_write_private_bytes(index, raw, create_new=True)
     descriptor = os.open(journal, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
     try:
-        metadata = os.fstat(descriptor)
         if root is not None:
             _record_path, record = control_read_record(root)
             entry = record["executions"].get(state["run_id"])
             if entry is None or entry["physical"] is None:
                 raise StateError(
                     "trial genesis is not confirmed in the execution control record")
-            physical = entry["physical"]
-            if physical["boot_id"] != current_boot_id():
-                raise StateError(
-                    "trial environment changed before append; "
-                    "re-read the state to confirm the new environment")
-            if (metadata.st_dev, metadata.st_ino) != (
-                    physical["device"], physical["inode"]):
-                raise StateError("trial journal changed before append")
             content = b""
             while True:
                 chunk = os.read(descriptor, 65536)
@@ -8353,9 +8292,6 @@ def trial_append(path: Path, state: dict[str, Any], event: dict[str, Any], *,
                 tip = cloud_json(lines[-1] + b"\n")
                 if tip.get("event_digest") != state["event_chain_digest"]:
                     raise StateError("trial journal tip disagrees with its recorded position")
-        elif (metadata.st_dev, metadata.st_ino) != (
-                state["journal"]["device"], state["journal"]["inode"]):
-            raise StateError("trial journal changed before append")
         os.lseek(descriptor, 0, os.SEEK_END)
         view = memoryview(raw)
         while view:
@@ -8833,8 +8769,7 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 "the trial start is still pending; complete it by "
                 "re-running trial-init with the same admission")
         if pending is None:
-            state, _evidence = trial_read_state(path, stored, root=root,
-                                                confirm_environment=True)
+            state, _evidence = trial_read_state(path, stored, root=root)
         else:
             # A previous append was interrupted between fixing the
             # operation in the control record and confirming it. The
@@ -8887,15 +8822,6 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                     raise StateError(
                         "the landed trial event does not match the "
                         "pending operation payload")
-                # The replay alone does not judge the journal's
-                # physical identity: confirm it against the retained
-                # physical identity before the confirmed position
-                # advances, so a same-content replacement at a
-                # different inode is refused here instead of being
-                # adopted and breaking every later confirmed read.
-                control_confirm_trial_physical(
-                    entry, state, os.stat(Path(state["journal"]["path"])),
-                    fix_environment=True)
                 entry = control_sync_execution(record, state)
                 entry["pending_operation"] = None
                 control_close_terminal_reservation(record, state)
@@ -8934,7 +8860,7 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 # it, so the confirmed re-read permits that one file
                 # for the operation being resolved here.
                 state, _evidence = trial_read_state(
-                    path, stored, root=root, confirm_environment=True,
+                    path, stored, root=root,
                     pending_event_id=pending["operation_id"])
             else:
                 raise StateError(
@@ -9159,8 +9085,7 @@ def trial_recover_reservation(args: argparse.Namespace, *, root: Path | None = N
     with with_lock(trial_registry_path(root)) as registry_lock, with_lock(path) as lock:
         fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        state, _evidence = trial_read_state(path, stored, root=root,
-                                            confirm_environment=True)
+        state, _evidence = trial_read_state(path, stored, root=root)
         if state["execution_policy"]["repository_digest"] != necessity_common_identity(root):
             raise StateError("trial state belongs to a different repository")
         if args.run_id != state["run_id"]:
@@ -9726,8 +9651,7 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
         }
         control_write_record(record_file, record)
         control_write_pointer(root, identity)
-    state_after, _evidence = trial_read_state(
-        path, stored, root=root, confirm_environment=True)
+    state_after, _evidence = trial_read_state(path, stored, root=root)
     if state_after["journal"]["event_count"] != state["journal"]["event_count"]:
         raise StateError("post-migration confirmed read disagrees with the migration")
     print(json.dumps({

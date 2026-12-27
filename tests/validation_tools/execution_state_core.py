@@ -6023,15 +6023,17 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             registry = STATE_MODULE.trial_read_registry(clone)
         self.assertIn("trial-approval-x", registry["reservations"])
 
-    def test_trial_journal_replacement_within_one_boot_is_refused(self):
+    def test_trial_journal_replacement_with_same_content_is_accepted(self):
         # The journal file is replaced by a byte-identical copy (a new
-        # file) inside one boot generation: the layer 1 replay still
-        # passes, and the refusal comes from the control record's
-        # confirmed physical identity. The replacement is built while
-        # the original file stays open, and the test itself verifies
-        # the two files carry different physical identities before the
-        # swap, so the refusal cannot pass vacuously on a filesystem
-        # that reuses the freed identity at once.
+        # file) inside one boot generation: the layer 1 replay passes
+        # and the control record's position check judges content and
+        # confirmed position alone, so the append proceeds. The
+        # physical identity recorded at genesis is a record only and
+        # no operation judges it. The replacement is built while the
+        # original file stays open, and the test itself verifies the
+        # two files carry different physical identities before the
+        # swap, so the acceptance cannot pass vacuously on a
+        # filesystem that reuses the freed identity at once.
         fixture = self.start_cli_trial()
         state_path = fixture["state_path"]
         self.record_cli_event(state_path, "delegated_attempt_reserved",
@@ -6049,16 +6051,17 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                 (original_stat.st_dev, original_stat.st_ino),
                 (replacement_stat.st_dev, replacement_stat.st_ino))
             os.replace(replacement, journal)
-        refused = self.record_cli_event(
-            state_path, "delegated_attempt_started",
-            {"attempt_id": "attempt-1"}, "event-2", check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("same environment", refused.stderr)
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        entry = self.read_control_entry()
+        self.assertEqual(entry["event_count"], 2)
 
-    def test_trial_new_environment_is_confirmed_after_boot_change(self):
-        # After a boot change the full replay is the revalidation: the
-        # next mutating operation fixes the journal's new physical
-        # identity into the control record and keeps the audit entry.
+    def test_trial_new_environment_leaves_the_recorded_identity_untouched(self):
+        # After a boot change the full replay is the revalidation and
+        # the append proceeds on content alone: the physical identity
+        # in the control record is the observation taken at genesis,
+        # so the operation neither updates it nor appends an
+        # environment-change entry.
         fixture = self.start_cli_trial()
         state_path = fixture["state_path"]
         self.record_cli_event(state_path, "delegated_attempt_reserved",
@@ -6073,9 +6076,10 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.record_cli_event(state_path, "delegated_attempt_started",
                               {"attempt_id": "attempt-1"}, "event-2")
         entry = self.read_control_entry()
-        self.assertEqual(entry["physical"]["boot_id"],
-                         STATE_MODULE.current_boot_id())
-        self.assertEqual(len(entry["environment_history"]), 1)
+        self.assertEqual(entry["physical"], {
+            "boot_id": "11111111-2222-3333-4444-555555555555",
+            "device": 1, "inode": 2})
+        self.assertEqual(len(entry["environment_history"]), 0)
         self.assertEqual(entry["event_count"], 2)
 
     def test_trial_position_rollback_is_refused(self):
@@ -6275,10 +6279,10 @@ class DelegatedWriteTrialTest(unittest.TestCase):
 
     def test_trial_pending_append_survives_boot_change(self):
         # A pending append and a boot change together: the retry's
-        # full replay is the revalidation, the new environment is
-        # fixed into the record with its audit entry, and the saved
-        # operation then completes — the pending state does not turn
-        # the environment change into a refusal.
+        # full replay is the revalidation and the saved operation then
+        # completes — the pending state does not turn the environment
+        # change into a refusal, and the recorded physical identity is
+        # left as it stands, with no environment-change entry.
         fixture = self.start_cli_trial()
         state_path = fixture["state_path"]
         self.record_cli_event(state_path, "delegated_attempt_reserved",
@@ -6313,8 +6317,8 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(entry["event_count"], 2)
         self.assertIsNone(entry["pending_operation"])
         self.assertEqual(entry["physical"]["boot_id"],
-                         STATE_MODULE.current_boot_id())
-        self.assertEqual(len(entry["environment_history"]), 1)
+                         "11111111-2222-3333-4444-555555555555")
+        self.assertEqual(len(entry["environment_history"]), 0)
 
     def test_trial_append_payload_retained_before_marker_is_reused(self):
         # An append interrupted after its payload file is fixed but
@@ -6766,13 +6770,14 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                                "basis_digest": ""}, "event-1")
         self.assertEqual(self.read_control_entry()["event_count"], 1)
 
-    def test_closed_trial_environment_confirmation_survives_boot_change(self):
+    def test_closed_trial_reservation_recovery_ignores_boot_change(self):
         # A trial that already closed (its execution archived into a
         # history unit) and a later boot change: the reservation
-        # recovery's confirmed read fixes the new environment, and
-        # that update must be preserved without rewriting the history
-        # unit — the body carries it as an overlay over the archived
-        # entry, and the recovery succeeds and stays idempotent.
+        # recovery's confirmed read judges content and position alone,
+        # so the recovery succeeds and stays idempotent without
+        # rewriting the history unit, without materialising an overlay
+        # in the body, and without touching the recorded physical
+        # identity or adding an environment-change entry.
         fixture = self.start_cli_trial()
         state_path = fixture["state_path"]
         self.record_cli_event(state_path, "delegated_attempt_reserved",
@@ -6804,12 +6809,10 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(unit_path.read_bytes(), retained_unit)
         entry = self.read_control_entry()
         self.assertEqual(entry["physical"]["boot_id"],
-                         "99999999-8888-7777-6666-555555555555")
-        self.assertEqual(len(entry["environment_history"]), 1)
+                         STATE_MODULE.current_boot_id())
+        self.assertEqual(len(entry["environment_history"]), 0)
         body = json.loads(record_path.read_bytes())
-        self.assertEqual(
-            body["executions"]["trial-run-1"]["physical"]["boot_id"],
-            "99999999-8888-7777-6666-555555555555")
+        self.assertEqual(body["executions"], {})
 
     def test_trial_reused_run_id_does_not_replace_execution_record(self):
         # A run identity, once registered, names one execution for
@@ -7109,14 +7112,15 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(entry["event_count"], 2)
         self.assertIsNone(entry["pending_operation"])
 
-    def test_trial_landed_recovery_refuses_swapped_journal(self):
+    def test_trial_landed_recovery_adopts_same_content_journal(self):
         # An append that landed in the journal but was never confirmed
-        # is completed by the recovery path from the replay alone. If
-        # the journal was replaced by identical bytes at a different
-        # inode within the same boot generation, the recovery must
-        # refuse before advancing the confirmed position: adopting it
-        # would leave every later confirmed read failing on the
-        # physical identity the record still holds.
+        # is completed by the recovery path from the replay alone. The
+        # confirmation basis is the retained per-event record file
+        # matching the saved payload, so a journal replaced by
+        # identical bytes at a different inode is adopted: the
+        # confirmed position advances and the pending operation
+        # clears. A same-content replacement is not distinguished —
+        # the specification states this handling for trials.
         fixture = self.start_cli_trial()
         state_path = fixture["state_path"]
         self.record_cli_event(state_path, "delegated_attempt_reserved",
@@ -7150,15 +7154,11 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         os.chmod(replacement, 0o600)
         os.replace(replacement, journal)
         self.assertEqual(journal.read_bytes(), data)
-        refused = self.record_cli_event(state_path, "delegated_attempt_started",
-                                        {"attempt_id": "attempt-1"}, "event-2",
-                                        check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("identity changed within the same environment",
-                      refused.stderr)
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
         entry = self.read_control_entry()
-        self.assertEqual(entry["event_count"], 1)
-        self.assertIsNotNone(entry["pending_operation"])
+        self.assertEqual(entry["event_count"], 2)
+        self.assertIsNone(entry["pending_operation"])
 
     def test_prepared_migration_refuses_normal_operations(self):
         # A migration that fails after writing its control record
