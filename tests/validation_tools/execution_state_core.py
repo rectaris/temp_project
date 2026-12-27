@@ -5077,10 +5077,10 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             "write_scope": ["product/example.py"],
             "risk": "low", "ambiguity": "medium", "tier": 1,
             "validation": {"focused": ["focused-check"], "authoritative": ["authoritative-check"]},
-            "validation_authority": {"rule_id": "mandatory-validation-reachability-v1",
+            "validation_authority": {"rule_id": "mandatory-validation-fixed-scope-v1",
                                      "scope": scope,
                                      "scope_digest": canonical_digest(
-                                         {"rule_id": "mandatory-validation-reachability-v1",
+                                         {"rule_id": "mandatory-validation-fixed-scope-v1",
                                           "scope": scope})},
             "backend": "codex", "profile": "scoped_worker",
             "profile_config_digest": digest("profile"),
@@ -5121,7 +5121,8 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             "write_scope_digest": canonical_digest(record["write_scope"]),
             "validation_authority_rule_id": record["validation_authority"]["rule_id"],
             "validation_authority_scope_digest": record["validation_authority"]["scope_digest"],
-            "validation_authority_floor_digest": canonical_digest([]),
+            "validation_authority_floor_digest":
+                STATE_MODULE.trial_authority_fixed_scope_digest(),
             "validation_commands": record["validation"],
             "backend": record["backend"], "profile": record["profile"],
             "profile_config_digest": record["profile_config_digest"],
@@ -5198,6 +5199,41 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             self.fold(state, "delegated_attempt_reserved",
                       {"attempt_id": "attempt-3", "kind": "initial", "basis_digest": ""},
                       "after-acceptance")
+
+    def test_trial_fold_scheme_redesign_closure(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        # The scheme-redesign closure must carry its reason: the bare
+        # outcome alone does not record why the admitted scheme was
+        # retired, so the closure is refused without one.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed",
+                      {"outcome": "aborted_scheme_redesign"}, "close-aborted-no-reason")
+        # A reason belongs to the scheme-redesign outcome alone: the
+        # other outcomes keep their exact evidence shape.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed",
+                      {"outcome": "rejected", "reason": "not a redesign"},
+                      "close-rejected-with-reason")
+        closed = self.fold(state, "delegated_attempt_closed",
+                           {"outcome": "aborted_scheme_redesign",
+                            "reason": "the vessel scheme was redesigned (judgments M-P)"},
+                           "close-aborted")
+        self.assertEqual(closed["evidence"]["outcome"], "aborted_scheme_redesign")
+        # The closure is terminal without being an acceptance or an
+        # application: the approval stays consumed, no acceptance can
+        # follow, and no further attempt can be reserved.
+        self.assertTrue(STATE_MODULE.trial_terminal(state))
+        self.assertEqual(state["state"], "active")
+        self.assertIsNone(state["current_work"]["accepted_commit"])
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "implementation_accepted", {"commit": "e" * 40},
+                      "accept-after-abort")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reserved",
+                      {"attempt_id": "attempt-2", "kind": "initial", "basis_digest": ""},
+                      "reserve-after-abort")
 
     def test_trial_fold_correction_round(self):
         state = self.make_trial_state()
@@ -7452,39 +7488,23 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("paths differ", refused.stderr)
 
-    def test_trial_authority_floor_and_classifier(self):
+    def test_trial_authority_classifier_and_fixed_scope_digest(self):
         for path in ("scripts/mandatory-check.py", "tests/smoke.sh",
                      "docs/agent/SPEC_EXECUTION_STATE.md", ".github/workflows/ci.yml",
                      "template/docs/agent/policy.md", "pyproject.toml",
                      "src/test_widget.py", "src/widget.config.ts", "AGENTS.md"):
             self.assertTrue(STATE_MODULE.trial_authority_classified(path), path)
-        for path in ("product/example.py", "src/widget.py", "evals/experiments/x.json"):
+        for path in ("product/example.py", "src/widget.py", "evals/experiments/x.json",
+                     "tools/helper.py",
+                     "evals/cases/coding-core-dev/small-fix/repository/new_helper.py"):
             self.assertFalse(STATE_MODULE.trial_authority_classified(path), path)
-        smoke = self.repo / "tests/smoke.sh"
-        smoke.parent.mkdir(parents=True)
-        smoke.write_text("#!/bin/sh\npython3 \"$root/scripts/lint-project-workflow.sh\"\n"
-                         "python3 \"$root/tools/helper.py\"\n")
-        lint = self.repo / "scripts/lint-project-workflow.sh"
-        lint.parent.mkdir(parents=True)
-        lint.write_text("#!/bin/sh\npython3 \"$root/tests/test-agent-eval.py\"\n")
-        agent_eval = self.repo / "tests/test-agent-eval.py"
-        agent_eval.write_text("SMALL_FIX = \"evals/cases/coding-core-dev/small-fix\"\n")
-        case_file = self.repo / "evals/cases/coding-core-dev/small-fix/case.json"
-        case_file.parent.mkdir(parents=True)
-        case_file.write_text("{}\n")
-        helper = self.repo / "tools/helper.py"
-        helper.parent.mkdir(parents=True)
-        helper.write_text("# helper\n")
-        product = self.repo / "product/example.py"
-        product.parent.mkdir(parents=True)
-        product.write_text("VALUE = 1\n")
-        head = self.commit_all("authority fixture")
-        floor = STATE_MODULE.trial_authority_floor(self.repo, head)
-        for path in ("tests/smoke.sh", "scripts/lint-project-workflow.sh",
-                     "tests/test-agent-eval.py", "tools/helper.py",
-                     "evals/cases/coding-core-dev/small-fix/case.json"):
-            self.assertIn(path, floor)
-        self.assertNotIn("product/example.py", floor)
+        # The fixed-scope digest binds the classification's definition
+        # itself: it is stable across calls and trees, and it is the
+        # digest a trial genesis records for the authority range.
+        fixed = STATE_MODULE.trial_authority_fixed_scope_digest()
+        self.assertEqual(fixed, STATE_MODULE.trial_authority_fixed_scope_digest())
+        state = self.make_trial_state()
+        self.assertEqual(state["trial"]["validation_authority_floor_digest"], fixed)
 
     def write_directory_validation_fixture(self):
         # Mandatory validation reaches a whole directory: smoke runs
@@ -7505,40 +7525,18 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         sibling = self.repo / "evals/cases/coding-core-dev/small-fix/case.json"
         sibling.write_text("{}\n")
 
-    def test_trial_authority_floor_pins_reached_directories(self):
-        self.write_directory_validation_fixture()
-        product = self.repo / "product/example.py"
-        product.parent.mkdir(parents=True, exist_ok=True)
-        product.write_text("VALUE = 1\n")
-        head = self.commit_all("directory authority fixture")
-        floor = STATE_MODULE.trial_authority_floor(self.repo, head)
-        directory = "evals/cases/coding-core-dev/small-fix/repository"
-        self.assertIn(directory + "/", floor)
-        self.assertIn(directory + "/original.py", floor)
-        covers = STATE_MODULE.trial_authority_floor_covers
-        # A file created beneath the reached directory after the
-        # source_head is protected even though it is not a floor file
-        # and no common selector classifies it.
-        self.assertTrue(covers(floor, directory + "/new_helper.py"))
-        self.assertTrue(covers(floor, directory + "/nested/deep.py"))
-        self.assertTrue(covers(floor, directory))
-        # Paths outside the reached directory stay unprotected.
-        self.assertFalse(covers(floor, "evals/cases/coding-core-dev/small-fix/case.json"))
-        self.assertFalse(
-            covers(floor, "evals/cases/coding-core-dev/small-fix/repository2/x.py"))
-        self.assertFalse(covers(floor, "product/new.py"))
-
-    def test_trial_init_refuses_write_scope_under_reached_directory(self):
+    def test_trial_init_admits_write_scope_under_reached_directory(self):
         self.install_control()
         control = self.commit_all("control")
         self.write_policy(self.policy_v2(control))
         policy_commit = self.commit_all("policy v2")
         self.write_directory_validation_fixture()
         self.commit_all("mandatory validation directory fixture")
-        # The reviewer's reproduction: the write scope names a new
-        # file beneath the directory mandatory validation enumerates.
-        # It is not a floor file and no selector classifies it, yet
-        # admission refuses it because the directory itself is pinned.
+        # The write scope names a new file beneath the directory
+        # mandatory validation enumerates. No selector classifies it
+        # and the declared scope does not name it, so under the fixed
+        # classification the path sits outside the protected range and
+        # admission accepts it: no reachability scan widens the range.
         record = self.trial_record(source_head=policy_commit)
         record["write_scope"] = [
             "evals/cases/coding-core-dev/small-fix/repository/new_helper.py"]
@@ -7547,23 +7545,21 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
         head = self.commit_all("acceptance record with directory write scope")
         self.register_control()
-        refused = self.cli("trial-init", str(self.base / "trial-a.state"),
-                           "--run-id", "trial-run-a",
-                           "--execution-policy", "docs/agent/delegation-policy.json",
-                           "--execution-policy-commit", head,
-                           "--acceptance-record",
-                           "docs/agent/delegated-write-trials/999-fixture.json",
-                           "--acceptance-publication-commit", head, "--source-head", head,
-                           check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("validation-authority", refused.stderr)
+        admitted = self.cli("trial-init", str(self.base / "trial-a.state"),
+                            "--run-id", "trial-run-a",
+                            "--execution-policy", "docs/agent/delegation-policy.json",
+                            "--execution-policy-commit", head,
+                            "--acceptance-record",
+                            "docs/agent/delegated-write-trials/999-fixture.json",
+                            "--acceptance-publication-commit", head, "--source-head", head,
+                            check=False)
+        self.assertEqual(admitted.returncode, 0, admitted.stderr)
 
-    def test_trial_candidate_refuses_path_under_reached_directory(self):
-        # A state admitted while the directory pin was not enforced
-        # (admission check patched out to simulate it) still cannot
-        # receive a candidate that adds a file beneath a directory
-        # mandatory validation enumerates: the candidate check applies
-        # the pinned floor itself.
+    def test_trial_candidate_admits_path_under_reached_directory(self):
+        # A candidate that adds a file beneath a directory mandatory
+        # validation enumerates is received when the path sits inside
+        # the admitted write scope: the candidate check applies the
+        # fixed classification and the declared scope, nothing wider.
         self.install_control()
         control = self.commit_all("control")
         self.write_policy(self.policy_v2(control))
@@ -7584,10 +7580,8 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
             acceptance_publication_commit=head, source_head=head)
         self.register_control()
-        with mock.patch.object(STATE_MODULE, "trial_authority_floor_covers",
-                               return_value=False):
-            with chdir(self.repo):
-                STATE_MODULE.trial_init(arguments, root=self.repo)
+        with chdir(self.repo):
+            STATE_MODULE.trial_init(arguments, root=self.repo)
 
         def operate(kind, evidence, event_id):
             call = SimpleNamespace(
@@ -7603,12 +7597,15 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         operate("delegated_attempt_started", {"attempt_id": "attempt-1"}, "op-2")
         operate("delegated_worker_finished",
                 {"attempt_id": "attempt-1", "completion_digest": digest("completion")}, "op-3")
-        with self.assertRaises(STATE_MODULE.StateError) as caught:
-            operate("candidate_received",
-                    {"attempt_id": "attempt-1", "paths": [new_path],
-                     "diff_digest": digest("diff"), "result_state_digest": digest("result")},
-                    "op-4")
-        self.assertIn("validation-authority", str(caught.exception))
+        operate("candidate_received",
+                {"attempt_id": "attempt-1", "paths": [new_path],
+                 "diff_digest": digest("diff"), "result_state_digest": digest("result")},
+                "op-4")
+        stored = json.loads(Path(arguments.state).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(arguments.state), stored, root=self.repo)
+        self.assertEqual(state["current_work"]["candidate"]["paths"], [new_path])
 
     def test_trial_init_refuses_write_scope_touching_authority(self):
         self.install_control()
@@ -7642,9 +7639,10 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                            check=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("validation-authority", refused.stderr)
-        # A write scope path outside every selector prefix is refused
-        # as well when the mandatory validation reaches it: the floor
-        # fixed at admission protects it without any declaration.
+        # A write scope path outside every selector prefix and outside
+        # the declared scope is admitted even when the mandatory
+        # validation reaches it: the fixed classification is the whole
+        # rule-derived range, and no reachability scan widens it.
         record = self.trial_record(source_head=policy_commit)
         record["trial_approval_id"] = "trial-approval-2"
         record["work_reference"] = {"type": "issue_trial", "issue_number": 1000,
@@ -7653,22 +7651,22 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         record_path = self.repo / "docs/agent/delegated-write-trials/1000-fixture.json"
         record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
         head = self.commit_all("acceptance record with reachable write scope")
-        refused = self.cli("trial-init", str(self.base / "trial-b.state"),
-                           "--run-id", "trial-run-b",
-                           "--execution-policy", "docs/agent/delegation-policy.json",
-                           "--execution-policy-commit", head,
-                           "--acceptance-record",
-                           "docs/agent/delegated-write-trials/1000-fixture.json",
-                           "--acceptance-publication-commit", head, "--source-head", head,
-                           check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("validation-authority", refused.stderr)
+        admitted = self.cli("trial-init", str(self.base / "trial-b.state"),
+                            "--run-id", "trial-run-b",
+                            "--execution-policy", "docs/agent/delegation-policy.json",
+                            "--execution-policy-commit", head,
+                            "--acceptance-record",
+                            "docs/agent/delegated-write-trials/1000-fixture.json",
+                            "--acceptance-publication-commit", head, "--source-head", head,
+                            check=False)
+        self.assertEqual(admitted.returncode, 0, admitted.stderr)
 
     def test_trial_candidate_refuses_authority_path_beyond_declared_scope(self):
-        # A state admitted before the floor existed (admission checks
-        # patched out to simulate it) still cannot receive a candidate
-        # whose path the common rules protect but the declared scope
-        # omits: the candidate check applies the adopted rules itself.
+        # A state admitted with the classification patched out (to
+        # simulate an admission that never applied it) still cannot
+        # receive a candidate whose path the common rules protect but
+        # the declared scope omits: the candidate check applies the
+        # adopted rules itself.
         self.install_control()
         control = self.commit_all("control")
         self.write_policy(self.policy_v2(control))
@@ -7686,9 +7684,8 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             acceptance_record="docs/agent/delegated-write-trials/999-fixture.json",
             acceptance_publication_commit=head, source_head=head)
         self.register_control()
-        with mock.patch.object(STATE_MODULE, "trial_authority_floor", return_value=[]), \
-                mock.patch.object(STATE_MODULE, "trial_authority_classified",
-                                  return_value=False):
+        with mock.patch.object(STATE_MODULE, "trial_authority_classified",
+                               return_value=False):
             with chdir(self.repo):
                 STATE_MODULE.trial_init(arguments, root=self.repo)
 

@@ -7245,20 +7245,16 @@ TRIAL_REVIEW_PACKET_KEYS = (
 )
 
 # The one validation-authority rule the adopted controller implements
-# for delegated-write trials. The protected range is derived from the
+# for delegated-write trials. The protected range comes from the
 # adopted rules, never from the acceptance record's declaration alone:
-# the record's declared scope may only add protected paths. The floor
-# has two parts. The selector classification below mirrors the common
+# the record's declared scope may only add protected paths. The range
+# is the fixed selector classification below, which mirrors the common
 # validation-authority selectors (test, manifest, dependency, hook,
-# Git/CI and validation selectors). The reachable set is computed once,
-# at the trial's source_head, from the pre-change mandatory-validation
-# command definitions, and its digest is fixed into the genesis
-# binding; during the run it is only re-derived from that same pinned
-# source_head to verify the digest, never recomputed from a moved tree.
-TRIAL_AUTHORITY_RULE_ID = "mandatory-validation-reachability-v1"
-TRIAL_MANDATORY_VALIDATION_ENTRIES = (
-    "scripts/lint-project-workflow.sh", "tests/smoke.sh",
-)
+# Git/CI and validation selectors). No reachability scan runs: the
+# genesis binding fixes a digest of the classification's definition
+# itself, so the range a trial is judged against is exactly the range
+# the adopted controller defines, whatever tree the trial runs on.
+TRIAL_AUTHORITY_RULE_ID = "mandatory-validation-fixed-scope-v1"
 TRIAL_AUTHORITY_SCOPE = (
     ".codex/",
     ".codex/hooks/",
@@ -7314,8 +7310,24 @@ TRIAL_AUTHORITY_MANIFEST_BASENAMES = frozenset(
 TRIAL_AUTHORITY_TEST_NAME = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+[._-](?:test|spec))\.[^/]+$")
 TRIAL_AUTHORITY_CONFIG_NAME = re.compile(
     r"(?:^|/)(?:[^/]+\.config\.[^/]+|tsconfig[^/]*\.json|[^/]*(?:rc|rc\.[^/]+))$")
-TRIAL_AUTHORITY_REFERENCE_RE = re.compile(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+")
-TRIAL_AUTHORITY_SCAN_MAX_BYTES = 1024 * 1024
+
+
+def trial_authority_fixed_scope_digest() -> str:
+    """The digest fixed into a trial's genesis binding for the
+    validation-authority range: a digest of the fixed classification's
+    definition itself — its target list, its basenames and its name
+    patterns — under the current rule identifier. The binding field
+    keeps its historical name (validation_authority_floor_digest);
+    what it binds is no longer a computed floor but the definition
+    every admitted trial is judged against."""
+    return canonical_digest({
+        "rule_id": TRIAL_AUTHORITY_RULE_ID,
+        "scope": list(TRIAL_AUTHORITY_SCOPE),
+        "basenames": sorted(TRIAL_AUTHORITY_BASENAMES),
+        "manifest_basenames": sorted(TRIAL_AUTHORITY_MANIFEST_BASENAMES),
+        "test_name_pattern": TRIAL_AUTHORITY_TEST_NAME.pattern,
+        "config_name_pattern": TRIAL_AUTHORITY_CONFIG_NAME.pattern,
+    })
 
 
 def trial_authority_classified(path: str) -> bool:
@@ -7335,63 +7347,6 @@ def trial_authority_classified(path: str) -> bool:
         return True
     return (TRIAL_AUTHORITY_TEST_NAME.search(path) is not None
             or TRIAL_AUTHORITY_CONFIG_NAME.search(path) is not None)
-
-
-def trial_authority_floor(root: Path, source_head: str) -> list[str]:
-    """The paths reachable from the mandatory-validation command
-    definitions as they stand at the trial's source_head.
-
-    References are literal path tokens in the command definitions and
-    in everything they reach; a token that names a directory includes
-    every file beneath it, because validation inputs are read by
-    directory as well as by name (for example the eval fixtures the
-    lint suite's agent-eval test loads). A reached directory is also
-    pinned in its own right, recorded with a trailing slash:
-    validation may enumerate the directory when it runs, so a file
-    created beneath it later is a validation input too, even though
-    it does not exist at the source_head."""
-    listing = {item for item in git_output(
-        root, "ls-tree", "-r", "--name-only", "-z", source_head,
-    ).decode("utf-8").split("\0") if item}
-    seen: set[str] = set()
-    directories: set[str] = set()
-    queue = [entry for entry in TRIAL_MANDATORY_VALIDATION_ENTRIES if entry in listing]
-    while queue:
-        current = queue.pop()
-        if current in seen:
-            continue
-        seen.add(current)
-        raw = git_output(root, "show", f"{source_head}:{current}")
-        if len(raw) > TRIAL_AUTHORITY_SCAN_MAX_BYTES:
-            continue
-        for token in TRIAL_AUTHORITY_REFERENCE_RE.findall(raw.decode("utf-8", "ignore")):
-            variant = token
-            while variant:
-                if variant in listing:
-                    if variant not in seen:
-                        queue.append(variant)
-                    break
-                prefix = variant + "/"
-                members = [item for item in listing if item.startswith(prefix)]
-                if members:
-                    directories.add(prefix)
-                    queue.extend(item for item in members if item not in seen)
-                    break
-                if "/" not in variant:
-                    break
-                variant = variant.split("/", 1)[1]
-    return sorted(seen | directories)
-
-
-def trial_authority_floor_covers(floor: list[str], path: str) -> bool:
-    """Whether the floor fixed at admission protects this path: the
-    path is one of the reached files, or it is a reached directory or
-    sits anywhere beneath one, including a file that did not exist
-    when the floor was computed."""
-    if path in floor:
-        return True
-    return any(entry.endswith("/") and (path.startswith(entry) or entry == path + "/")
-               for entry in floor)
 
 
 def trial_canonical_paths(value: Any, label: str) -> list[str]:
@@ -7762,8 +7717,17 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
             raise StateError("ready decision requires a passing recorded validation handoff")
         work["ready_to_apply"] = True
     elif kind == "delegated_attempt_closed":
-        cloud_exact(evidence, {"outcome"}, "trial attempt closure")
-        if evidence["outcome"] not in {"rejected", "correction_requested", "applied"}:
+        if isinstance(evidence, dict) and evidence.get("outcome") == "aborted_scheme_redesign":
+            # A scheme-redesign closure carries its reason as text:
+            # the closure records why the admitted scheme was retired,
+            # so a later reader can tell a redesign stop from a
+            # rejection of the candidate itself.
+            cloud_exact(evidence, {"outcome", "reason"}, "trial attempt closure")
+            cloud_text(evidence["reason"], "trial scheme-redesign closure reason", 4000)
+        else:
+            cloud_exact(evidence, {"outcome"}, "trial attempt closure")
+        if evidence["outcome"] not in {"rejected", "correction_requested", "applied",
+                                        "aborted_scheme_redesign"}:
             raise StateError("unsupported trial closure outcome")
         if work["closed"] is not None:
             raise StateError("trial attempt is already closed")
@@ -7783,6 +7747,12 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
                                  "awaits or follows diagnosis")
             if not work["ready_to_apply"]:
                 raise StateError("application requires the ready decision")
+        elif evidence["outcome"] == "aborted_scheme_redesign":
+            if work["open_attempt"] is not None and work["open_attempt"]["stage"] != "finished":
+                raise StateError("scheme-redesign closure requires no live attempt")
+            if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+                raise StateError("scheme-redesign closure is stopped while a content failure "
+                                 "awaits or follows diagnosis")
         elif work["open_attempt"] is not None and work["open_attempt"]["stage"] != "finished":
             raise StateError("rejection requires no live attempt")
         work["open_attempt"] = None
@@ -7936,13 +7906,17 @@ def trial_terminal(state: dict[str, Any]) -> bool:
     """Whether a trial state records a terminal outcome.
 
     The state value itself only ever reads active or accepted, so a
-    rejection is read from the recorded attempt closure: acceptance
-    and a rejected closure are the two terminal outcomes.
+    closure outcome is read from the recorded attempt closure:
+    acceptance, a rejected closure and a scheme-redesign closure are
+    the terminal outcomes. A scheme-redesign closure consumes the
+    approval like any terminal outcome: the reservation closes with
+    it and the trial leaves the current execution.
     """
     if state["state"] == "accepted":
         return True
     closed = state["current_work"]["closed"]
-    return closed is not None and closed["evidence"]["outcome"] == "rejected"
+    return closed is not None and closed["evidence"]["outcome"] in {
+        "rejected", "aborted_scheme_redesign"}
 
 
 def trial_require_no_active_reservation(*, root: Path | None = None) -> None:
@@ -8517,14 +8491,12 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
     require_predecessor_ancestry(record["source_head"], args.source_head, root=root)
     if record["work_reference"]["issue_number"] != int(match.group(1)):
         raise StateError("trial acceptance record path and issue number differ")
-    # The protected floor comes from the adopted rules at the trial's
-    # source_head, not from the record's declaration: the declared
-    # scope may only add protected paths, and the admitted write scope
-    # may not touch the floor, the selectors or the declared scope.
-    floor = trial_authority_floor(root, args.source_head)
+    # The protected range comes from the adopted rules, not from the
+    # record's declaration: the declared scope may only add protected
+    # paths, and the admitted write scope may not touch the fixed
+    # selector classification or the declared scope.
     for scope_path in record["write_scope"]:
         if (trial_authority_classified(scope_path)
-                or trial_authority_floor_covers(floor, scope_path)
                 or scope_path in record["validation_authority"]["scope"]):
             raise StateError("trial write scope touches a validation-authority path; "
                              "route it to the parent")
@@ -8540,7 +8512,7 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
         "write_scope_digest": canonical_digest(record["write_scope"]),
         "validation_authority_rule_id": record["validation_authority"]["rule_id"],
         "validation_authority_scope_digest": record["validation_authority"]["scope_digest"],
-        "validation_authority_floor_digest": canonical_digest(floor),
+        "validation_authority_floor_digest": trial_authority_fixed_scope_digest(),
         "validation_commands": record["validation"],
         "backend": record["backend"],
         "profile": record["profile"],
@@ -8875,24 +8847,18 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             # before recording them, bind them to the committed acceptance
             # record: every path must sit inside the admitted write scope
             # and none may touch the validation-authority range. That
-            # range is the floor the adopted rules fixed at admission
-            # (re-derived here from the same pinned source_head only to
-            # verify its digest), the common selector classification,
-            # and the record's declared scope, which may only add paths.
+            # range is the fixed selector classification the adopted
+            # rules define, and the record's declared scope, which may
+            # only add paths.
             raw = git_output(root, "show",
                              f"{state['source_head']}:{state['trial']['acceptance_path']}")
             if digest(raw) != state["trial"]["acceptance_record_digest"]:
                 raise StateError("trial acceptance record differs from its bound bytes")
             record = validate_trial_acceptance(cloud_json(raw))
-            floor = trial_authority_floor(root, state["source_head"])
-            if canonical_digest(floor) != state["trial"]["validation_authority_floor_digest"]:
-                raise StateError("trial validation-authority floor differs from the floor "
-                                 "fixed at admission")
             paths = evidence.get("paths")
             if not isinstance(paths, list) or not set(paths) <= set(record["write_scope"]):
                 raise StateError("candidate changes a path outside the admitted write scope")
             if any(trial_authority_classified(item)
-                   or trial_authority_floor_covers(floor, item)
                    or item in record["validation_authority"]["scope"] for item in paths):
                 raise StateError("candidate changes a validation-authority path; route it to the parent")
         if args.event_type == "validation_handoff_recorded":
