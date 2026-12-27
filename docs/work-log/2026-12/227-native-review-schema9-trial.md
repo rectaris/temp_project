@@ -1,6 +1,7 @@
 # native review の経路を schema 9 の試行に対応させる
 
 - Issue: [#227](https://github.com/rectaris/temp_project/issues/227)
+- プルリクエスト: [#228](https://github.com/rectaris/temp_project/pull/228)
 - 完了日: 2026-12-25
 - 結果: 完了（[PR #228](https://github.com/rectaris/temp_project/pull/228) を作成した。マージは別の流れで行う）
 

@@ -1,6 +1,7 @@
 # native review の固定された環境へ代理接続先の変数を含める
 
 - Issue: [#229](https://github.com/rectaris/temp_project/issues/229)
+- プルリクエスト: [#230](https://github.com/rectaris/temp_project/pull/230)
 - 完了日: 2026-12-25
 - 結果: 完了（PR を作成した。マージは別の流れで行う）
 
