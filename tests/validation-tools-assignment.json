@@ -210,13 +210,13 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_initial_registration_refuses_legacy_trial_history", "seconds": 9.0, "shard": "shard-4"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_refuses_record_with_another_active_trial", "seconds": 12.0, "shard": "shard-5"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_pending_marker_survives_failed_resume", "seconds": 7.0, "shard": "shard-6"},
-    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_landed_recovery_refuses_swapped_journal", "seconds": 5.0, "shard": "shard-3"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_landed_recovery_adopts_same_content_journal", "seconds": 5.0, "shard": "shard-3"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_restores_candidate_from_retained_index", "seconds": 4.0, "shard": "shard-4"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_stops_on_unclosed_legacy_reservation", "seconds": 9.0, "shard": "shard-3"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_pending_record_file_resume", "seconds": 7.0, "shard": "shard-6"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_reused_run_id_does_not_replace_execution_record", "seconds": 3.0, "shard": "shard-5"},
-    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_journal_replacement_within_one_boot_is_refused", "seconds": 4.0, "shard": "shard-4"},
-    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_new_environment_is_confirmed_after_boot_change", "seconds": 5.0, "shard": "shard-3"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_journal_replacement_with_same_content_is_accepted", "seconds": 4.0, "shard": "shard-4"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_new_environment_leaves_the_recorded_identity_untouched", "seconds": 5.0, "shard": "shard-3"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_operations_stop_without_control_registration", "seconds": 3.0, "shard": "shard-5"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_pending_operation_completion_and_resume", "seconds": 7.0, "shard": "shard-6"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_position_rollback_is_refused", "seconds": 5.0, "shard": "shard-1"},
@@ -1068,7 +1068,7 @@
     {"id": "validation_tools.worktrees.TaskPublicationTest.test_non_trial_publication_lock_defers_to_a_prepared_migration", "seconds": 1.5, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_control_record_write_recovers_history_unit_left_before_body", "seconds": 2.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_start_interrupted_before_state_file_recovers", "seconds": 20.0, "shard": "shard-1"},
-    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_closed_trial_environment_confirmation_survives_boot_change", "seconds": 20.0, "shard": "shard-1"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_closed_trial_reservation_recovery_ignores_boot_change", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.worktrees.TaskPublicationTest.test_non_trial_publication_lock_defers_when_origin_no_longer_matches", "seconds": 1.5, "shard": "shard-1"}
   ]
 }
