@@ -1,6 +1,7 @@
 # 上流対応: schema 8 の開始時の共有ロックと、試行開始時の全複製の確認
 
 - Issue: [#255](https://github.com/rectaris/temp_project/issues/255)
+- プルリクエスト: [#263](https://github.com/rectaris/temp_project/pull/263)
 - 完了日: 2026-12-28
 - 結果: 実装が完了（プルリクエストのマージ待ち）
 - 記録の種別: 通常
