@@ -1,6 +1,7 @@
 # 上流対応 段階5: 予約されたが開始されなかった試行回の取り消し
 
 - Issue: [#254](https://github.com/rectaris/temp_project/issues/254)
+- プルリクエスト: [#262](https://github.com/rectaris/temp_project/pull/262)
 - 完了日: 2026-12-28
 - 結果: 実装が完了（プルリクエストのマージ待ち）
 - 記録の種別: 通常
