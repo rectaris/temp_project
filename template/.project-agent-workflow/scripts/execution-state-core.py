@@ -7972,19 +7972,27 @@ def trial_require_no_active_reservation(*, root: Path | None = None) -> None:
         raise StateError("a delegated-write trial remains active; no other execution may start")
 
 
-def trial_clone_index_path(identity: str, clone: dict[str, Any]) -> Path:
-    """One registered clone's current-execution index, derived from
-    the control record's clone map alone, in the same two shapes
-    necessity_index resolves for the local clone: a clone with an
-    origin keeps its index in the account's shared state directory
-    under its own clone identity, and a clone without one keeps it
-    beside its Git common directory."""
-    if clone["origin_full_name"] is not None:
-        import pwd
-        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        return home / ".local/state/project-agent-workflow/current-executions" / (
-            identity.removeprefix("sha256:") + ".json")
-    return Path(clone["common_dir"]) / "project-agent-workflow-current-execution.json"
+def trial_clone_index_paths(identity: str, clone: dict[str, Any]) -> list[Path]:
+    """One registered clone's possible current-execution indexes, in
+    the two shapes necessity_index resolves for the local clone: a
+    clone with an origin keeps its index in the account's shared
+    state directory under its own clone identity, and a clone without
+    one keeps it beside its Git common directory.
+
+    Both shapes are returned regardless of the origin the record
+    captured at registration: necessity_index resolves from the
+    clone's live origin, and a clone registered without an origin
+    that later gains the matching one keeps its recorded
+    origin_full_name as None (re-running registration is a no-op for
+    an already mapped clone), so its live index moves to the shared
+    directory while the record still names the other shape. Checking
+    only the recorded shape would read that live index as absence."""
+    import pwd
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    shared = home / ".local/state/project-agent-workflow/current-executions" / (
+        identity.removeprefix("sha256:") + ".json")
+    beside = Path(clone["common_dir"]) / "project-agent-workflow-current-execution.json"
+    return [shared, beside] if shared != beside else [shared]
 
 
 def trial_require_no_active_execution_in_any_clone(record: dict[str, Any]) -> None:
@@ -8008,20 +8016,20 @@ def trial_require_no_active_execution_in_any_clone(record: dict[str, Any]) -> No
     with the reading.
     """
     for identity, clone in sorted(record["clone_identities"].items()):
-        index = trial_clone_index_path(identity, clone)
-        if not index.exists() and not index.is_symlink():
-            continue
-        try:
-            pointer = necessity_pointer_at(index, identity)
-            previous = read_state(Path(pointer["state_path"]))
-        except OSError as error:
-            raise StateError(
-                "a registered clone's current execution cannot be read; "
-                "trial admission stops") from error
-        if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION \
-                and previous["state"] != "accepted":
-            raise StateError(
-                "complete the current parent-direct execution before admitting a trial")
+        for index in trial_clone_index_paths(identity, clone):
+            if not index.exists() and not index.is_symlink():
+                continue
+            try:
+                pointer = necessity_pointer_at(index, identity)
+                previous = read_state(Path(pointer["state_path"]))
+            except OSError as error:
+                raise StateError(
+                    "a registered clone's current execution cannot be read; "
+                    "trial admission stops") from error
+            if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION \
+                    and previous["state"] != "accepted":
+                raise StateError(
+                    "complete the current parent-direct execution before admitting a trial")
 
 
 def trial_write_registry(root: Path, registry: dict[str, Any]) -> None:

@@ -6353,6 +6353,38 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             registry = STATE_MODULE.trial_read_registry(self.repo)
         self.assertIn("trial-approval-1", registry["reservations"])
 
+    def test_trial_init_refuses_schema8_execution_in_clone_registered_before_it_gained_an_origin(self):
+        # A clone registered without an origin records
+        # origin_full_name as None, and re-running registration after
+        # it gains the matching origin is a no-op that leaves that
+        # None in place. necessity_index resolves from the live
+        # origin, so the clone's schema 8 index then lives in the
+        # shared state directory, not beside its Git common directory.
+        # Trial admission must check both locations: checking only the
+        # recorded shape read the live index as absence and admitted
+        # the trial over the other clone's active execution.
+        head = self.prepare_trial_admission()
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/trial-repo.git"],
+                       cwd=self.repo, check=True)
+        self.register_control()
+        clone = self.base / "clone2"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=clone, check=True)
+        self.register_control(repo=clone)
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/trial-repo.git"],
+                       cwd=clone, check=True)
+        self.register_control(repo=clone)
+        state_path = self.base / "clone2-schema8.state"
+        self.fabricate_schema8_execution(clone, state_path)
+        refused = self.run_trial_init(head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("complete the current parent-direct execution", refused.stderr)
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertEqual(registry["reservations"], {})
+
     def test_trial_init_stops_when_another_clones_index_cannot_be_read(self):
         # A registered clone whose current-execution index is present
         # but unreadable does not read as "no execution": the trial

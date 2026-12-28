@@ -943,6 +943,7 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_refuses_write_scope_touching_authority", "seconds": 3.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_refuses_schema8_execution_active_in_another_clone", "seconds": 4.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_stops_when_another_clones_index_cannot_be_read", "seconds": 2.0, "shard": "shard-2"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_refuses_schema8_execution_in_clone_registered_before_it_gained_an_origin", "seconds": 4.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_admits_write_scope_under_reached_directory", "seconds": 3.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_candidate_admits_path_under_reached_directory", "seconds": 3.0, "shard": "shard-2"},
     {"id": "validation_tools.worktrees.ManagedPlanWorktreesTest.test_create_does_not_run_dirty_clean_filters", "seconds": 0.181, "shard": "shard-5"},
