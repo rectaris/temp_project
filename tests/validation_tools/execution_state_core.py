@@ -1151,6 +1151,45 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertFalse(self.lifecycle.exists())
 
+    def test_necessity_admission_waits_for_the_control_record_lock(self):
+        # Schema 8 admission holds the execution control record's
+        # lock from its final trial check through the state and index
+        # installation, in the same order trial admission takes it
+        # (record, index, state): while another holder keeps that
+        # lock, admission cannot complete, and once the lock is
+        # released the same admission proceeds. Without the lock,
+        # admission completed without ever waiting on it, and a trial
+        # reserved from another clone in that window was invisible to
+        # the final check.
+        if not hasattr(STATE_MODULE, "control_record_stem"):
+            self.skipTest("the era driver predates the execution control record")
+        self.setup_policy()
+        stem = STATE_MODULE.control_record_stem(f"example.invalid/{self.repository_id}")
+        with open(stem.with_suffix(".lock"), "a") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            process = subprocess.Popen(
+                [sys.executable, str(self.driver), "init", str(self.state),
+                 "--run-id", self.run_id, "--plan", "docs/plan/active/001-test.md",
+                 "--plan-digest", digest(self.f.plan.read_bytes()),
+                 "--source-head", self.source,
+                 "--primary-invariant-digest", digest("one invariant"),
+                 "--lifecycle-state", str(self.lifecycle),
+                 "--implementation-mode", "parent_direct",
+                 "--reviewer-registry", str(self.f.registry),
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", self.source],
+                cwd=self.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    process.wait(timeout=5)
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                self.assertEqual(process.wait(timeout=60), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        self.assertEqual(self.snapshot()["run_id"], self.run_id)
+
     def test_serial_file_edit_startup_rejects_guard_drift_before_callbacks(self):
         self.setup_policy(generated=INSTALLED_SCRIPTS is not None,
                           validation=["git diff --check"], single=True)
@@ -6178,6 +6217,192 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                     genesis_digest=digest("genesis-y"))
             registry = STATE_MODULE.trial_read_registry(clone)
         self.assertIn("trial-approval-x", registry["reservations"])
+
+    def two_registered_clones(self):
+        """The fixture repository and a second clone of it, both
+        mapped into the fixture's one execution control record."""
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/trial-repo.git"],
+                       cwd=self.repo, check=True)
+        clone = self.base / "clone2"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/trial-repo.git"],
+                       cwd=clone, check=True)
+        self.register_control()
+        self.register_control(repo=clone)
+        return clone
+
+    def fabricate_schema8_execution(self, clone, state_path, *, state_value="active"):
+        """Install a schema 8 current execution in another clone by
+        writing its journal, state and current-execution pointer with
+        the module's own builders, in the shape a real admission
+        leaves behind: a genesis-only journal whose header and whose
+        published state are the same projection."""
+        state = STATE_MODULE.initial_state(
+            run_id="schema8-fixture", plan_path="docs/plan/active/001-test.md",
+            plan_digest=digest("plan"), source_head="a" * 40,
+            invariant_digest=digest("invariant"),
+            lifecycle_path=self.base / "clone2-schema8-lifecycle.json",
+            implementation_mode="parent_direct")
+        state.update({
+            "schema_version": STATE_MODULE.NECESSITY_SCHEMA_VERSION,
+            "execution_policy": {
+                "path": "docs/agent/delegation-policy.json", "commit": "b" * 40,
+                "digest": digest("policy"), "value": {},
+                "repository_digest": STATE_MODULE.necessity_common_identity(clone)},
+            "reviewer_registry": {
+                "registry_id": digest("registry"), "path_digest": digest("registry-path"),
+                "event_count": 0, "event_chain_digest": digest("registry-chain")},
+            "reviewer_registry_path": str(self.base / "reviewer-registry.json"),
+            "prior_execution": None,
+            "current_work": STATE_MODULE.necessity_initial_work()})
+        state["state"] = state_value
+        journal = state_path.with_name(state_path.name + ".events.jsonl")
+        state["journal"] = {"path": str(journal), "path_digest": digest(str(journal)),
+                            "store_id": digest("store"), "device": 0, "inode": 0,
+                            "event_count": 0}
+        state["genesis_digest"] = STATE_MODULE.canonical_digest(
+            {k: state[k] for k in STATE_MODULE.NECESSITY_IDENTITY_KEYS}
+            | {"store_id": state["journal"]["store_id"]})
+        state["event_chain_digest"] = state["genesis_digest"]
+        STATE_MODULE.necessity_projection(state)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        records = journal.with_name(journal.name + ".records")
+        records.mkdir(mode=0o700)
+        descriptor = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                             | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        try:
+            metadata = os.fstat(descriptor)
+            state["journal"].update({"device": metadata.st_dev, "inode": metadata.st_ino})
+            raw = STATE_MODULE.necessity_bytes(
+                {"record_type": "prospective_execution_journal", "genesis": state})
+            with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            os.close(descriptor)
+        STATE_MODULE.atomic_write_private_bytes(
+            state_path, STATE_MODULE.necessity_bytes(state), create_new=True)
+        index = STATE_MODULE.necessity_index(clone)
+        self.addCleanup(index.unlink, missing_ok=True)
+        self.addCleanup(Path(str(index) + ".lock").unlink, missing_ok=True)
+        index.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        STATE_MODULE.atomic_write_private_bytes(index, STATE_MODULE.necessity_bytes({
+            "schema_version": 1,
+            "repository_digest": STATE_MODULE.necessity_common_identity(clone),
+            "state_path": str(state_path), "genesis_digest": state["genesis_digest"]}),
+            create_new=True)
+        return state
+
+    def remove_fabricated_schema8_execution(self, clone, state_path):
+        index = STATE_MODULE.necessity_index(clone)
+        index.unlink(missing_ok=True)
+        journal = state_path.with_name(state_path.name + ".events.jsonl")
+        shutil.rmtree(journal.with_name(journal.name + ".records"), ignore_errors=True)
+        journal.unlink(missing_ok=True)
+        state_path.unlink(missing_ok=True)
+
+    def prepare_trial_admission(self):
+        """The start_cli_trial setup without the trial itself:
+        control installed, necessity-2 policy adopted and the
+        acceptance record committed. Returns the head."""
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        self.commit_all("policy v2")
+        record = self.trial_record(source_head=self.git("rev-parse", "HEAD"))
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        return self.commit_all("acceptance record")
+
+    def run_trial_init(self, head, check=True):
+        return self.cli("trial-init", str(self.base / "trial.state"),
+                        "--run-id", "trial-run-1",
+                        "--execution-policy", "docs/agent/delegation-policy.json",
+                        "--execution-policy-commit", head,
+                        "--acceptance-record",
+                        "docs/agent/delegated-write-trials/999-fixture.json",
+                        "--acceptance-publication-commit", head,
+                        "--source-head", head, check=check)
+
+    def test_trial_init_refuses_schema8_execution_active_in_another_clone(self):
+        # The current-execution index is per clone, so a schema 8
+        # execution admitted in another clone — sequentially, long
+        # before the trial start — was invisible to trial admission,
+        # and both forms ended up active in one repository. Trial
+        # admission now judges every registered clone's index: the
+        # other clone's unfinished execution refuses the start, and
+        # once that execution is accepted the same start proceeds.
+        head = self.prepare_trial_admission()
+        clone = self.two_registered_clones()
+        state_path = self.base / "clone2-schema8.state"
+        self.fabricate_schema8_execution(clone, state_path)
+        refused = self.run_trial_init(head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("complete the current parent-direct execution", refused.stderr)
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertEqual(registry["reservations"], {})
+        self.remove_fabricated_schema8_execution(clone, state_path)
+        self.fabricate_schema8_execution(clone, state_path, state_value="accepted")
+        self.run_trial_init(head)
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertIn("trial-approval-1", registry["reservations"])
+
+    def test_trial_init_refuses_schema8_execution_in_clone_registered_before_it_gained_an_origin(self):
+        # A clone registered without an origin records
+        # origin_full_name as None, and re-running registration after
+        # it gains the matching origin is a no-op that leaves that
+        # None in place. necessity_index resolves from the live
+        # origin, so the clone's schema 8 index then lives in the
+        # shared state directory, not beside its Git common directory.
+        # Trial admission must check both locations: checking only the
+        # recorded shape read the live index as absence and admitted
+        # the trial over the other clone's active execution.
+        head = self.prepare_trial_admission()
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/trial-repo.git"],
+                       cwd=self.repo, check=True)
+        self.register_control()
+        clone = self.base / "clone2"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=clone, check=True)
+        self.register_control(repo=clone)
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/trial-repo.git"],
+                       cwd=clone, check=True)
+        self.register_control(repo=clone)
+        state_path = self.base / "clone2-schema8.state"
+        self.fabricate_schema8_execution(clone, state_path)
+        refused = self.run_trial_init(head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("complete the current parent-direct execution", refused.stderr)
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertEqual(registry["reservations"], {})
+
+    def test_trial_init_stops_when_another_clones_index_cannot_be_read(self):
+        # A registered clone whose current-execution index is present
+        # but unreadable does not read as "no execution": the trial
+        # start stops and consumes no reservation, because a damaged
+        # registration must not silently reopen the exclusion.
+        head = self.prepare_trial_admission()
+        clone = self.two_registered_clones()
+        index = STATE_MODULE.necessity_index(clone)
+        self.addCleanup(index.unlink, missing_ok=True)
+        self.addCleanup(Path(str(index) + ".lock").unlink, missing_ok=True)
+        index.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        index.write_bytes(b"not a current-execution pointer\n")
+        index.chmod(0o600)
+        refused = self.run_trial_init(head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        with chdir(self.repo):
+            registry = STATE_MODULE.trial_read_registry(self.repo)
+        self.assertEqual(registry["reservations"], {})
 
     def test_trial_control_entry_records_reservation_counters(self):
         # The control record's per-execution counters are what the
