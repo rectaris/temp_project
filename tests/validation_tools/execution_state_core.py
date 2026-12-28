@@ -6126,6 +6126,117 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(entry["initial_reservations"], 1)
         self.assertEqual(entry["correction_reservations"], 0)
 
+    def test_trial_confirmed_read_refuses_legacy_zero_counters(self):
+        # A trial whose reservation was synced by the earlier
+        # controller carries control-record counters of zero while
+        # the trial's own reservations record the consumption. The
+        # corrected confirmation reads the actual reservations, so
+        # the next confirmed read refuses with the position
+        # disagreement instead of proceeding on the stale zeros.
+        # The refusal is the accepted compatibility boundary for
+        # that legacy shape (Issue #254): it appends nothing and
+        # resets no consumption.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        with chdir(self.repo):
+            record_path, record = STATE_MODULE.control_read_record(self.repo)
+            entry = record["executions"]["trial-run-1"]
+            entry["initial_reservations"] = 0
+            entry["correction_reservations"] = 0
+            STATE_MODULE.control_write_record(record_path, record)
+        refused = self.record_cli_event(
+            state_path, "delegated_attempt_started",
+            {"attempt_id": "attempt-1"}, "event-2", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(
+            "trial position disagrees with the execution control record",
+            refused.stderr)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertEqual(stored["journal"]["event_count"], 1)
+        self.assertEqual(stored["current_work"]["reservations"]["initial"], 1)
+
+    def test_trial_read_state_refuses_legacy_retry_projection(self):
+        # A journal recorded under the earlier counting — an
+        # environment failure followed by its passing retry — was
+        # published with environment_retries at 1. The corrected
+        # fold counts the retry itself, so it replays the same
+        # journal to 2 and the retained published state no longer
+        # matches its own journal prefix: the read refuses with
+        # the projection divergence. The same journal read against
+        # the corrected published count passes, which pins the
+        # refusal to the counting change and nothing else.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        self.record_cli_event(state_path, "delegated_worker_finished",
+                              {"attempt_id": "attempt-1",
+                               "completion_digest": digest("completion")},
+                              "event-3")
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+            commands = [{"command": name, "exit_code": 0,
+                         "output_digest": digest(name)}
+                        for name in ("focused-check", "authoritative-check")]
+            events = []
+            for kind, event_id, evidence in (
+                    ("candidate_received", "event-4",
+                     {"attempt_id": "attempt-1",
+                      "paths": ["product/example.py"],
+                      "diff_digest": digest("diff-attempt-1"),
+                      "result_state_digest": digest("result")}),
+                    ("validation_handoff_recorded", "event-5",
+                     {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                      "diff_digest": digest("diff-attempt-1"),
+                      "base_head": state["source_head"],
+                      "preflight_passed": False, "commands": [],
+                      "failure_classification": "environment",
+                      "attestation_digest": digest("attestation")}),
+                    ("validation_handoff_recorded", "event-6",
+                     {"handoff_id": "handoff-2", "runner": "vps-fixture",
+                      "diff_digest": digest("diff-attempt-1"),
+                      "base_head": state["source_head"],
+                      "preflight_passed": True, "commands": commands,
+                      "failure_classification": "none",
+                      "attestation_digest": digest("attestation")})):
+                event = STATE_MODULE.trial_new_event(
+                    state, SimpleNamespace(event_id=event_id,
+                                           elapsed_seconds=0.0),
+                    kind, "", evidence)
+                STATE_MODULE.trial_fold(state, event)
+                events.append(event)
+            self.assertEqual(state["current_work"]["environment_retries"], 2)
+            journal = Path(state["journal"]["path"])
+            records = journal.with_name(journal.name + ".records")
+            with open(journal, "ab") as handle:
+                for event in events:
+                    raw = STATE_MODULE.necessity_bytes(event)
+                    handle.write(raw)
+                    key = (digest(event["event_id"]).removeprefix("sha256:")
+                           + ".json")
+                    STATE_MODULE.atomic_write_private_bytes(
+                        records / key, raw, create_new=True)
+            STATE_MODULE.trial_publish(Path(state_path), state)
+            stored = json.loads(Path(state_path).read_text())
+            STATE_MODULE.trial_read_state(Path(state_path), stored)
+            legacy = json.loads(json.dumps(state))
+            legacy["current_work"]["environment_retries"] = 1
+            STATE_MODULE.trial_publish(Path(state_path), legacy)
+            stored = json.loads(Path(state_path).read_text())
+            with self.assertRaises(STATE_MODULE.StateError) as caught:
+                STATE_MODULE.trial_read_state(Path(state_path), stored)
+            self.assertIn(
+                "trial projection diverged from its retained journal prefix",
+                str(caught.exception))
+
     def test_trial_journal_replacement_with_same_content_is_accepted(self):
         # The journal file is replaced by a byte-identical copy (a new
         # file) inside one boot generation: the layer 1 replay passes
