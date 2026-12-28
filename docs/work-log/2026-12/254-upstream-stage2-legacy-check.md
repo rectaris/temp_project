@@ -1,6 +1,7 @@
 # 上流対応 段階2: 複製登録時の legacy 履歴の確認
 
 - Issue: [#254](https://github.com/rectaris/temp_project/issues/254)
+- プルリクエスト: [#259](https://github.com/rectaris/temp_project/pull/259)
 - 完了日: 2026-12-28
 - 結果: 実装が完了（プルリクエストのマージ待ち）
 - 記録の種別: 通常
