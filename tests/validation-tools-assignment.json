@@ -922,6 +922,7 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_correction_reservation_cancellation_drops_candidate", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_new_handoff_supersedes_ready_decision", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_content_failure_diagnosis_latch", "seconds": 1.5, "shard": "shard-2"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_diagnosis_receipt_reuse_across_two_diagnoses", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_content_failure_replan_classification_stops_trial", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_partial_and_preflight_handoffs", "seconds": 0.722, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_preflight_failure_handoff", "seconds": 0.696, "shard": "shard-2"},
