@@ -3434,6 +3434,134 @@ class TaskPublicationTest(unittest.TestCase):
                     self.assertFalse(legacy)
         self.assertGreaterEqual(len(calls), 2)
 
+    def _root_publication_module(self):
+        """Load the manager from the repository root scripts.
+
+        The publication gate resolves its own script layout from the
+        module's file, so these tests load the root copy (whose
+        layout the gate recognizes) rather than the staged authority
+        copy the command tests use.
+        """
+        return load_module(ROOT / "scripts" / "manage-task-worktrees.py",
+                           "manage_task_worktrees_pre_trial_publication")
+
+    def _pre_trial_publication_fixture(self, *, policy_version="necessity-1"):
+        """Commit a stand-in adopted core and a policy pinned to it.
+
+        Returns (adoption, core blob, source tip). The physical core
+        in the target is then moved on from the adopted bytes, so
+        the authenticated path's physical-core pin refuses.
+        """
+        core = self.repository / "scripts" / "execution-state-core.py"
+        core.parent.mkdir(parents=True, exist_ok=True)
+        core.write_text("adopted pre-trial core fixture\n", encoding="utf-8")
+        git(self.repository, "add", ".")
+        git(self.repository, "commit", "-qm", "adopted pre-trial core")
+        adoption = git(self.repository, "rev-parse", "HEAD").stdout.strip()
+        blob = git(self.repository, "rev-parse",
+                   f"{adoption}:scripts/execution-state-core.py").stdout.strip()
+        policy = self.repository / "docs" / "agent" / "delegation-policy.json"
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(json.dumps(
+            {"policy_version": policy_version,
+             "controller_adoption_commit": adoption}), encoding="utf-8")
+        git(self.repository, "add", ".")
+        git(self.repository, "commit", "-qm", "pin the adopted controller")
+        source_tip = git(self.repository, "rev-parse", "HEAD").stdout.strip()
+        core.write_text("maintained physical core fixture\n", encoding="utf-8")
+        return adoption, blob, source_tip
+
+    def test_pre_trial_publication_takes_the_legacy_path_before_the_core_pin(self) -> None:
+        # A direct task in an installation pinned to a released
+        # pre-trial controller, with no control record, publishes on
+        # the legacy path even when the physical core has moved on
+        # from the adopted bytes (ordinary controller maintenance
+        # included): the adopted core's Git blob identity positively
+        # identifies the pre-trial release, and no trial can be in
+        # force under it. Without that identification the same
+        # publication is refused by the physical-core pin, ahead of
+        # the controller path's own pre-trial fallback.
+        module = self._root_publication_module()
+        _adoption, blob, source_tip = self._pre_trial_publication_fixture()
+        record = {"task": {"kind": module.DIRECT_TASK}}
+        accepted = "c" * 40
+        with mock.patch("pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(self.home))):
+            with self.assertRaises(module.WorktreeError) as refused:
+                with module.canonical_serial_publication(
+                        record, self.repository, self.repository,
+                        source_tip, accepted):
+                    pass
+            self.assertIn("physical execution state core differs",
+                          str(refused.exception))
+            with mock.patch.object(module, "_PRE_TRIAL_CORE_BLOBS",
+                                   frozenset({blob})):
+                entered = False
+                with module.canonical_serial_publication(
+                        record, self.repository, self.repository,
+                        source_tip, accepted):
+                    entered = True
+                self.assertTrue(entered)
+
+    def test_pre_trial_publication_exception_stays_narrow(self) -> None:
+        # The exception needs every condition at once: a necessity-1
+        # adoption, a recognized pre-trial core, and plain absence
+        # of any control record that can bind this clone. A
+        # necessity-2 adoption, a record naming this clone, or a
+        # record file that cannot be read plainly each keep the
+        # authenticated path, whose physical-core pin refuses this
+        # fixture.
+        module = self._root_publication_module()
+        adoption, blob, source_tip = self._pre_trial_publication_fixture()
+        record = {"task": {"kind": module.DIRECT_TASK}}
+        accepted = "c" * 40
+
+        def attempt(tip):
+            try:
+                with module.canonical_serial_publication(
+                        record, self.repository, self.repository,
+                        tip, accepted):
+                    return "published"
+            except module.WorktreeError as error:
+                return str(error)
+
+        with mock.patch("pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(self.home))), \
+                mock.patch.object(module, "_PRE_TRIAL_CORE_BLOBS",
+                                  frozenset({blob})):
+            self.assertEqual(attempt(source_tip), "published")
+            policy = self.repository / "docs" / "agent" / "delegation-policy.json"
+            policy.write_text(json.dumps(
+                {"policy_version": "necessity-2",
+                 "controller_adoption_commit": adoption}), encoding="utf-8")
+            git(self.repository, "add", ".")
+            git(self.repository, "commit", "-qm", "repinned as necessity-2")
+            necessity2_tip = git(self.repository, "rev-parse", "HEAD").stdout.strip()
+            self.assertIn("physical execution state core differs",
+                          attempt(necessity2_tip))
+            record_path = self._write_control_record(
+                {"approval-1": {
+                    "run_id": "run-1", "state_path": str(self.base / "trial.state"),
+                    "genesis_digest": "sha256:" + "0" * 64, "closed": False}})
+            self.assertIn("physical execution state core differs",
+                          attempt(source_tip))
+            record_path.unlink()
+            directory = self.home / ".project-agent-workflow-control" / "v1"
+            (directory / "broken.json").write_text("{ not json", encoding="utf-8")
+            self.assertIn("physical execution state core differs",
+                          attempt(source_tip))
+
+    def test_pre_trial_core_blob_allowlist_matches_the_released_cores(self) -> None:
+        # The recognized pre-trial cores are exactly the Git blob
+        # identities the managed core took across releases v1.7.0
+        # through v1.12.0, verified against those releases' trees;
+        # every later release carries the trial machinery.
+        self.assertEqual(WORKTREE_MODULE._PRE_TRIAL_CORE_BLOBS, frozenset({
+            "b386a6a43aff0f00170578638a917c469f85c24b",
+            "63da9940a35732f2c6a53a3ac40b1c491b16722a",
+            "5b722ded74b7a0b6a045eb09a3994d62c2743c7b",
+        }))
+
 
 class PlanIdentifierReservationTest(unittest.TestCase):
     """Disposable-repository tests for cross-worktree plan-identifier allocation."""
