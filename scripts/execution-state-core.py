@@ -9144,6 +9144,29 @@ def control_reservation_carries(record_entry: dict[str, Any] | None,
             and (record_entry["closed"] or not legacy_entry["closed"]))
 
 
+def control_closed_only_legacy_refusal(scope: str) -> StateError:
+    """The refusal for a legacy registry holding only closed trials.
+
+    Closed legacy history is adopted only as part of a formal
+    migration whose target is an unclosed trial; no path imports it
+    on its own. A registry whose trials are all closed therefore
+    leaves the clone outside the supported registration and
+    migration range, whether a control record already exists or none
+    exists yet — an absent record carries no reservations. The
+    refusal names that unsupported state instead of directing the
+    operator to a migration that cannot accept the history, and it
+    asks for the evidence to be preserved for recovery assessment.
+    """
+    return StateError(
+        "the legacy reservation registry holds only closed trial "
+        f"history for {scope}, and no execution control record "
+        "carries it; closed-only legacy history cannot be imported "
+        "by any current path — formal migration requires an "
+        "unclosed legacy trial. Preserve the legacy reservation "
+        "registry, the execution states and the journals, and report "
+        "the affected clone for recovery assessment")
+
+
 def execution_control_init(args: argparse.Namespace) -> None:
     """The dedicated initial registration of a repository's control record.
 
@@ -9153,7 +9176,11 @@ def execution_control_init(args: argparse.Namespace) -> None:
     cross-checked against the clone's origin whenever the clone has
     one, and maps this clone into the record. Running it again for an
     already mapped clone is a no-op; running it from another clone of
-    the same repository adds that clone's mapping.
+    the same repository adds that clone's mapping. A clone whose
+    legacy reservation registry holds only closed trials that no
+    record carries is outside the supported registration and
+    migration range: the registration refuses it without creating or
+    modifying the record.
     """
     root = repository_root()
     host = args.repository_host.lower()
@@ -9195,12 +9222,20 @@ def execution_control_init(args: argparse.Namespace) -> None:
             # never written again and a closure the record has since
             # confirmed cannot appear in it. Anything else stops the
             # registration and leaves the clone to the formal
-            # migration, which adopts the history.
+            # migration, which adopts the history — unless the
+            # registry holds only closed trials: the migration
+            # requires an unclosed target, so that history has no
+            # import path at all and the refusal names the
+            # unsupported state instead of directing the clone to a
+            # migration that cannot accept it.
             legacy = trial_read_legacy_registry(root)
             if any(not control_reservation_carries(
                     record["reservations"].get(approval_id), entry)
                    for approval_id, entry
                    in legacy["reservations"].items()):
+                if all(entry["closed"]
+                       for entry in legacy["reservations"].values()):
+                    raise control_closed_only_legacy_refusal("this clone")
                 raise StateError(
                     "the legacy reservation registry holds trial history "
                     "for this clone that the execution control record "
@@ -9240,8 +9275,19 @@ def execution_control_init(args: argparse.Namespace) -> None:
         # again and an unclosed trial would lose the reservation that
         # keeps other executions from starting. A repository with
         # legacy trial history enters the control record only through
-        # the formal migration, which adopts the history.
-        if trial_read_legacy_registry(root)["reservations"]:
+        # the formal migration, which adopts the history — unless the
+        # registry holds only closed trials: the migration requires
+        # an unclosed target, so that history has no import path at
+        # all and the refusal names the unsupported state instead of
+        # directing the repository to a migration that cannot accept
+        # it. An absent record carries no reservations, so the
+        # closed-only exclusion applies here exactly as it does when
+        # a record already exists.
+        legacy = trial_read_legacy_registry(root)
+        if legacy["reservations"]:
+            if all(entry["closed"]
+                   for entry in legacy["reservations"].values()):
+                raise control_closed_only_legacy_refusal("this repository")
             raise StateError(
                 "the legacy reservation registry holds trial history for "
                 "this repository; initial registration would discard it — "
