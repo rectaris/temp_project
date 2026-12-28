@@ -5529,6 +5529,58 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertIsNone(state["current_work"]["diagnosis_outcome"])
         self.assertFalse(state["current_work"]["diagnosis_hold"])
 
+    def test_trial_fold_diagnosis_receipt_reuse_across_two_diagnoses(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        failing = self.fold(state, "validation_handoff_recorded",
+                            self.content_failure_handoff(state), "handoff-content-failure")
+
+        def diagnosis(receipt, result="inconclusive", classification="none",
+                      invariant=False):
+            return {"handoff_digest": failing["event_digest"],
+                    "receipt_digest": digest(receipt),
+                    "reproduction_digest": digest("reproduction-" + receipt),
+                    "diagnosis_result": result, "classification": classification,
+                    "invariant_affected": invariant}
+
+        # Two diagnoses that do not settle the failure are recorded.
+        # The first diagnosis's reference carries no accumulated
+        # list, so a history with one diagnosis keeps the exact
+        # folded shape it had before the accumulation existed.
+        self.fold(state, "failure_diagnosis", diagnosis("diagnosis-receipt-1"),
+                  "diagnosis-first")
+        self.assertNotIn("prior_receipt_digests", state["current_work"]["diagnosis"])
+        self.fold(state, "failure_diagnosis", diagnosis("diagnosis-receipt-2"),
+                  "diagnosis-second")
+        self.assertEqual([digest("diagnosis-receipt-1")],
+                         state["current_work"]["diagnosis"]["prior_receipt_digests"])
+        # The first diagnosis's receipt stays consumed: reusing it
+        # for a third diagnosis is refused even though it differs
+        # from the latest diagnosis's receipt, so an old receipt
+        # cannot settle the failure without a fresh review. The
+        # latest diagnosis's receipt is consumed as well.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      diagnosis("diagnosis-receipt-1", "confirmed",
+                                "repair_required", True),
+                      "diagnosis-reused-first-receipt")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      diagnosis("diagnosis-receipt-2", "confirmed",
+                                "repair_required", True),
+                      "diagnosis-reused-second-receipt")
+        # A fresh receipt still records its diagnosis.
+        self.fold(state, "failure_diagnosis",
+                  diagnosis("diagnosis-receipt-3", "confirmed",
+                            "repair_required", True),
+                  "diagnosis-fresh-third")
+        self.assertEqual(state["current_work"]["diagnosis_outcome"], "repair_required")
+        self.assertFalse(state["current_work"]["diagnosis_hold"])
+
     def test_trial_fold_content_failure_replan_classification_stops_trial(self):
         state = self.make_trial_state()
         self.basis = ""

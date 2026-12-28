@@ -109,6 +109,12 @@ def require_fresh_trial_diagnosis_receipt(state: dict[str, Any], receipt_digest:
     work = state["current_work"]
     recorded = [work[slot]["evidence"]["receipt_digest"]
                 for slot in ("review", "diagnosis") if work[slot] is not None]
+    if work["diagnosis"] is not None:
+        # The diagnosis reference accumulates the receipts of every
+        # earlier diagnosis for this candidate as each diagnosis is
+        # folded; the freshness check covers all of them, not only
+        # the latest diagnosis.
+        recorded += list(work["diagnosis"].get("prior_receipt_digests", []))
     if receipt_digest in recorded:
         raise ExecutionError(
             "trial diagnosis receipt reuses a recorded parent review or diagnosis receipt")

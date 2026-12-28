@@ -1795,11 +1795,15 @@ for line in sys.stdin:
     def test_trial_diagnosis_collect_refuses_a_recorded_receipt(self):
         parent_receipt = "sha256:" + "a" * 64
         diagnosis_receipt = "sha256:" + "b" * 64
+        earlier_receipt = "sha256:" + "d" * 64
 
-        def state_with(review=None, diagnosis=None):
+        def state_with(review=None, diagnosis=None, prior=()):
             def slot(digest):
                 return None if digest is None else {"evidence": {"receipt_digest": digest}}
-            return {"current_work": {"review": slot(review), "diagnosis": slot(diagnosis)}}
+            diagnosis_slot = slot(diagnosis)
+            if diagnosis_slot is not None and prior:
+                diagnosis_slot["prior_receipt_digests"] = list(prior)
+            return {"current_work": {"review": slot(review), "diagnosis": diagnosis_slot}}
 
         for generated in (False, True):
             with self.subTest(generated=generated):
@@ -1816,6 +1820,19 @@ for line in sys.stdin:
                         diagnosis_receipt)
                 module.require_fresh_trial_diagnosis_receipt(
                     state_with(review=parent_receipt, diagnosis=diagnosis_receipt),
+                    "sha256:" + "c" * 64)
+                # A receipt consumed by an earlier diagnosis than the
+                # latest one is refused as well: the diagnosis
+                # reference accumulates every consumed receipt for the
+                # candidate, and the check covers the whole set.
+                with self.assertRaises(module.ExecutionError):
+                    module.require_fresh_trial_diagnosis_receipt(
+                        state_with(review=parent_receipt, diagnosis=diagnosis_receipt,
+                                   prior=[earlier_receipt]),
+                        earlier_receipt)
+                module.require_fresh_trial_diagnosis_receipt(
+                    state_with(review=parent_receipt, diagnosis=diagnosis_receipt,
+                               prior=[earlier_receipt]),
                     "sha256:" + "c" * 64)
 
     def test_missing_registry_lock_is_refused_not_recreated(self):
