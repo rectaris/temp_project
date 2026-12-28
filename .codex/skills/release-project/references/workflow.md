@@ -1,6 +1,6 @@
 # Release Workflow
 
-This runbook covers one release of this template repository, from resolving the request to reporting the outcome. Follow the steps in order, with one exception: when a previous attempt's outcome is uncertain, read step 11 and establish the current state before any write, then resume at the first step whose effect is still missing. Stop at the step where the request ends: a preparation request ends at step 6, because finishing the task locally is part of preparing, not part of publishing.
+This runbook covers one release of this template repository, from resolving the request to reporting the outcome. Follow the steps in order, with one exception: when a previous attempt's outcome is uncertain, read step 12 and establish the current state before any write, then resume at the first step whose effect is still missing. Stop at the step where the request ends: a preparation request ends at step 6, because finishing the task locally is part of preparing, not part of publishing.
 
 ## 1. Resolve The Request
 
@@ -128,7 +128,7 @@ git push origin refs/heads/<source-branch>
 git push origin refs/tags/<tag>
 ```
 
-This step establishes which effects the owner has agreed to at all. It does not pre-approve a payload that does not exist yet: the publication OID appears in step 8, the tag object in step 9, and the Release notes in step 10. Immediately before each call, confirm that the authorization still names that effect and that exact target, and ask again when the concrete payload differs from what was described here.
+This step establishes which effects the owner has agreed to at all. It does not pre-approve a payload that does not exist yet: the publication OID appears in step 8, the tag object in step 10, and the Release notes in step 11. Immediately before each call, confirm that the authorization still names that effect and that exact target, and ask again when the concrete payload differs from what was described here.
 
 ## 8. Integrate
 
@@ -142,7 +142,19 @@ Then open the pull request with the exact head and base and a body that describe
 
 After the merge, establish the exact remote OID of the publication branch and confirm it contains the preparation commit. That OID, not the local branch tip, is what a tag points at.
 
-## 9. Tag
+## 9. Rehearse The Downstream Import
+
+Before tagging, rehearse the import of the exact publication OID in every project configured in `docs/downstream-baselines.yaml`, on a test host, in disposable checkouts made for the rehearsal — never in a checkout the project itself works in, and never in the checkouts step 5 verified:
+
+- update each rehearsal checkout from the publication OID through the same Copier update path the later live import will use;
+- run each project's own validation set on the rehearsed result: its validate and verify commands and its tests, as that project defines them;
+- have the rehearsal diff reviewed the way the import pull request would be, and read every finding before continuing.
+
+Step 5 verifies the baselines' recorded state; it does not exercise an import. This rehearsal exercises the import itself, so conflicts, rejection files, downstream validation failures, and findings about template-owned files surface while nothing is published yet. Any of those stops the release here: fix the cause in this repository, integrate the fix, and rehearse again against the new publication OID. A finding about a template-owned file is fixed in this repository, never in the downstream project.
+
+The rehearsal adopts nothing and proves nothing about operating the project afterwards. The live import still happens after publication, per project, through that project's own pull request and its own checks; the rehearsal result is evidence about the candidate, not a substitute for them.
+
+## 10. Tag
 
 Before creating the tag, inspect whether it already exists, locally and remotely. For an annotated tag the plain ref names the tag object, so read the peeled ref as well to learn which commit it dereferences to:
 
@@ -174,7 +186,7 @@ Confirm the published result before treating the tag as released:
 git ls-remote origin 'refs/tags/<tag>^{}'
 ```
 
-## 10. Inspect Post-Tag CI
+## 11. Inspect Post-Tag CI
 
 Tag-context CI runs against a commit and an environment that preparation did not necessarily exercise. Plan 092 records exactly this: preparation succeeded and the tag context still failed.
 
@@ -188,7 +200,7 @@ Do not quietly move to another version number to escape a failure.
 
 If it passes and a GitHub Release was requested and authorized in step 7, publish exactly one Release for that tag, after confirming that no Release object already exists for it. Build its notes from the change-log section of this version; do not restate unverified claims about downstream projects. If no Release was requested, publish none and say so in the report.
 
-## 11. Recover From An Interrupted Release
+## 12. Recover From An Interrupted Release
 
 When a previous attempt's outcome is uncertain, read state before writing. Read both the local task state and the remote release state, because an interruption can leave either one half-finished:
 
@@ -202,7 +214,7 @@ When a previous attempt's outcome is uncertain, read state before writing. Read 
 
 An operation whose recorded effect already matches the intended one is complete; reuse it. A mismatch stops the retry and goes to the owner. Retrying an uncertain write without reading first is how a release acquires a second tag or a duplicated Release.
 
-## 12. Report
+## 13. Report
 
 Report these as separate facts, and do not merge them into one success claim:
 
@@ -211,4 +223,5 @@ Report these as separate facts, and do not merge them into one success claim:
 - the tag and the commit it dereferences to;
 - the CI outcome for that commit, and any check that was skipped or unavailable;
 - the downstream verification result per baseline, including what it does not prove;
+- the rehearsal result per downstream project: whether the import applied, what its validation set returned, and which findings it raised;
 - the GitHub Release URL, or an explicit statement that no Release was published and why.
