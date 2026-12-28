@@ -802,6 +802,61 @@ for line in sys.stdin:
                 self.assertEqual(path.read_bytes(), original_claim)
                 self.assertEqual(fixture.state.read_bytes(), before)
 
+    def test_trial_dispatch_claim_ignores_the_fresh_reviewer_session(self):
+        reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "trial_claim_reader")
+        controller = load_module(ROOT / "scripts/execution-state-core.py", "trial_claim_control")
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated)
+                module = self.effect_module(generated)
+                state = fixture.snapshot()
+                candidate = "sha256:" + "c" * 64
+
+                def packet(session, diff=candidate):
+                    return {"run_id": fixture.run_id, "approval_id": "trial-approval-fixture",
+                            "attempt_id": "attempt-1", "candidate_diff_digest": diff,
+                            "reviewer_session_digest": session}
+
+                def record(session, number, diff=candidate):
+                    return {"repository_root": str(fixture.repo), "state_path": str(fixture.state),
+                            "run_id": fixture.run_id, "purpose": "review",
+                            "packet": packet(session, diff),
+                            "packet_digest": controller.canonical_digest(packet(session, diff)),
+                            "request_digest": controller.digest(b"request"),
+                            "preparation_digest": controller.digest(b"prepared"),
+                            "runtime": {"fixture": "no process"},
+                            "native_run_id": "trial-dispatch-" + str(number),
+                            "trial": {"approval_id": "trial-approval-fixture",
+                                      "attempt_id": "attempt-1", "candidate_diff_digest": diff}}
+
+                first = fixture.base / "trial-effect-1"
+                first.mkdir(mode=0o700)
+                path, _, _ = module._claim_dispatch(
+                    reader, controller, state, record("sha256:" + "a" * 64, 1), first)
+                claim = json.loads(path.read_text())
+                self.assertIn("trial_identity_digest", claim)
+                self.assertNotIn("trial_packet_digest", claim)
+                self.assertEqual(controller.canonical_digest(packet("sha256:" + "a" * 64)),
+                                 claim["packet_digest"])
+                original = path.read_bytes()
+                # A second dispatch creates a fresh reviewer session, so
+                # its packet digest differs; the claim identity must not,
+                # or the same candidate could be dispatched twice.
+                second = fixture.base / "trial-effect-2"
+                second.mkdir(mode=0o700)
+                with self.assertRaises(FileExistsError):
+                    module._claim_dispatch(
+                        reader, controller, state, record("sha256:" + "b" * 64, 2), second)
+                self.assertEqual(original, path.read_bytes())
+                # A different candidate is a different effect and claims
+                # a new path.
+                third = fixture.base / "trial-effect-3"
+                third.mkdir(mode=0o700)
+                other_path, _, _ = module._claim_dispatch(
+                    reader, controller, state,
+                    record("sha256:" + "b" * 64, 3, "sha256:" + "d" * 64), third)
+                self.assertNotEqual(path, other_path)
+
     def test_native_output_overflow_is_not_success_and_timeout_kills_the_owned_descendant_group(self):
         reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "bounded_native_reader")
         binary = Path(sys.executable).resolve()
