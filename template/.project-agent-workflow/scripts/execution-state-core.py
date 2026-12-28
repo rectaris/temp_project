@@ -7223,7 +7223,8 @@ TRIAL_WORK_KEYS = {
 }
 TRIAL_EVENT_TYPES = {
     "delegated_attempt_reserved", "delegated_attempt_started",
-    "delegated_worker_finished", "candidate_received", "parent_review",
+    "delegated_worker_finished", "delegated_attempt_reservation_cancelled",
+    "candidate_received", "parent_review",
     "validation_handoff_recorded", "failure_diagnosis", "candidate_ready_to_apply",
     "delegated_attempt_closed", "implementation_accepted",
 }
@@ -7558,6 +7559,33 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
             raise StateError("trial worker completion does not match the started attempt")
         attempt["stage"] = "finished"
         attempt["completion_digest"] = evidence["completion_digest"]
+    elif kind == "delegated_attempt_reservation_cancelled":
+        cloud_exact(evidence, {"attempt_id", "reason"},
+                    "trial attempt reservation cancellation")
+        cloud_text(evidence["reason"], "trial attempt reservation cancellation reason", 4000)
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] \
+                or attempt["stage"] != "reserved":
+            raise StateError("trial reservation cancellation does not match "
+                             "the reserved attempt")
+        # The cancellation ends an attempt whose worker never started:
+        # the parent records it only after confirming the launch failed
+        # or was aborted, never from the recorded stage alone, because
+        # a worker may already be running without a start record. The
+        # reservation stays consumed — the approval it spent is not
+        # returned — and the diagnosis record and the environment retry
+        # count are untouched. A correction attempt's cancellation also
+        # drops the superseded candidate it left standing, together with
+        # its review, handoff and ready decision, so the replaced
+        # candidate cannot be reviewed, validated or applied after the
+        # correction that replaced it is gone; the invalidation lives
+        # only in this event, so replaying a correction reservation
+        # recorded before this event type existed is unchanged.
+        work["open_attempt"] = None
+        work["candidate"] = None
+        work["review"] = None
+        work["validation_handoff"] = None
+        work["ready_to_apply"] = False
     elif kind == "candidate_received":
         cloud_exact(evidence, {"attempt_id", "paths", "diff_digest", "result_state_digest"},
                     "trial candidate")

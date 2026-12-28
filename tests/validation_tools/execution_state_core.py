@@ -5235,6 +5235,84 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                       {"attempt_id": "attempt-2", "kind": "initial", "basis_digest": ""},
                       "reserve-after-abort")
 
+    def test_trial_fold_reservation_cancellation_unblocks_closure(self):
+        state = self.make_trial_state()
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""},
+                  "cancel-reserve")
+        # The cancellation names the reserved attempt and carries its
+        # reason: a mismatched identity, or the bare identity alone,
+        # records nothing.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reservation_cancelled",
+                      {"attempt_id": "attempt-other",
+                       "reason": "the worker launch failed"}, "cancel-wrong-attempt")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reservation_cancelled",
+                      {"attempt_id": "attempt-1"}, "cancel-no-reason")
+        # While the reservation stands, no closure can be recorded.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed", {"outcome": "rejected"},
+                      "close-before-cancel")
+        self.fold(state, "delegated_attempt_reservation_cancelled",
+                  {"attempt_id": "attempt-1", "reason": "the worker launch failed"},
+                  "cancel-attempt")
+        work = state["current_work"]
+        self.assertIsNone(work["open_attempt"])
+        # The reservation stays consumed: the approval it spent is not
+        # returned, and no new initial attempt can be reserved.
+        self.assertEqual(work["reservations"], {"initial": 1, "correction": 0})
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reserved",
+                      {"attempt_id": "attempt-2", "kind": "initial", "basis_digest": ""},
+                      "reserve-after-cancel")
+        # The ordinary rejection closure now records.
+        self.fold(state, "delegated_attempt_closed", {"outcome": "rejected"}, "close-after-cancel")
+        self.assertTrue(STATE_MODULE.trial_terminal(state))
+
+    def test_trial_fold_reservation_cancellation_refuses_a_started_attempt(self):
+        state = self.make_trial_state()
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""},
+                  "started-reserve")
+        self.fold(state, "delegated_attempt_started", {"attempt_id": "attempt-1"},
+                  "started-start")
+        # A started attempt may have a running worker, so the
+        # cancellation never applies to it.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reservation_cancelled",
+                      {"attempt_id": "attempt-1", "reason": "the worker launch failed"},
+                      "cancel-started")
+
+    def test_trial_fold_correction_reservation_cancellation_drops_candidate(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        closed = self.fold(state, "delegated_attempt_closed", {"outcome": "correction_requested"},
+                           "correction-close")
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": "attempt-2", "kind": "correction",
+                   "basis_digest": closed["event_digest"]}, "correction-reserve")
+        self.assertIsNotNone(state["current_work"]["candidate"])
+        self.fold(state, "delegated_attempt_reservation_cancelled",
+                  {"attempt_id": "attempt-2",
+                   "reason": "the correction worker launch was aborted"},
+                  "correction-cancel")
+        work = state["current_work"]
+        self.assertIsNone(work["open_attempt"])
+        # The superseded candidate is dropped with its correction: it
+        # cannot be reviewed, validated or applied afterwards.
+        self.assertIsNone(work["candidate"])
+        self.assertIsNone(work["review"])
+        self.assertIsNone(work["validation_handoff"])
+        self.assertFalse(work["ready_to_apply"])
+        # The correction slot stays consumed, so no replacement
+        # correction can be reserved; the trial closes by rejection.
+        self.assertEqual(work["reservations"], {"initial": 1, "correction": 1})
+        self.fold(state, "delegated_attempt_closed", {"outcome": "rejected"},
+                  "correction-close-after-cancel")
+        self.assertTrue(STATE_MODULE.trial_terminal(state))
+
     def test_trial_fold_correction_round(self):
         state = self.make_trial_state()
         self.basis = ""
