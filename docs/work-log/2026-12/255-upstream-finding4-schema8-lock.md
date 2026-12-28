@@ -32,18 +32,25 @@
   - 現在の実行の索引を読む処理は、自分の複製用と他の複製用で1つにまとめた（`necessity_pointer_at`）。
     確認の内容は変えていない。
 - 仕様（`docs/agent/SPEC_EXECUTION_STATE.md` と、テンプレート側の対応する仕様 `template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md`）へ、schema 8 の開始が管理記録のロックを保持することと、試行の開始がすべての登録済み複製の索引を確認すること、索引が読めない場合は開始を止めることを書き足した。
-- テストを3件足した。
+- テストを4件足した。
   - `test_necessity_admission_waits_for_the_control_record_lock`: 管理記録のロックを他の保持者が握っている間は、schema 8 の開始が完了しないこと。
     ロックを離すと、同じ開始が進むこと。
   - `test_trial_init_refuses_schema8_execution_active_in_another_clone`: 別の複製で schema 8 の実行が動いていると、試行の開始が拒否されること。
     その実行が受け入れ済みになると、同じ開始が通ること。
     拒否のときに予約が消費されないことも確かめる。
   - `test_trial_init_stops_when_another_clones_index_cannot_be_read`: 別の複製の索引が読めないと、試行の開始が止まり、予約が消費されないこと。
-  - あわせて、テスト配分表（`tests/validation-tools-assignment.json`）へ3件を登録した。
+  - `test_trial_init_refuses_schema8_execution_in_clone_registered_before_it_gained_an_origin`: レビューの指摘で見つかった欠けの回帰テスト。
+    索引の置き場所が2か所とも確認されること。
+  - あわせて、テスト配分表（`tests/validation-tools-assignment.json`）へ4件を登録した。
+- レビューの指摘への対応（プルリクエスト作成後）:
+  索引の置き場所は、その複製が origin を持つかどうかで決まる。
+  origin が無い状態で登録された複製は、記録の上では origin が無いまま残り（登録のやり直しは、登録済みの複製には何もしない）、その後に origin を得ると、実際の索引は共有の置き場所へ移る。
+  最初の実装は、記録に残った形の置き場所だけを確認していたため、その複製の実行が見えなかった。
+  確認する置き場所を、記録の形によらず2か所ともへ広げた。
 
 ## 検証の結果
 
-- 追加したテスト3件は合格した。
+- 追加したテスト4件は合格した。
 - 試行のテスト全体（68件）は合格した。
 - テンプレートのそろい方の検査は合格した。
   テスト配分表の照合も合格した。
