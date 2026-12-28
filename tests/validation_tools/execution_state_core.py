@@ -7600,6 +7600,102 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         registered = self.register_control(repo=clone)
         self.assertIn('"already_registered":true', registered.stdout)
 
+    def test_registration_accepts_closure_confirmed_after_migration(self):
+        # After the formal migration adopts a clone's legacy history,
+        # the migrated trial closes under the control record. The
+        # legacy registry is never written again, so its entry for
+        # that trial keeps reading open while the record's reservation
+        # stands closed. Re-registering the clone must accept that
+        # state: the registration comparison binds the reservation's
+        # identity — run, state path and genesis — and a closure the
+        # record has confirmed carries the legacy entry. The exact
+        # comparison this replaces refused the registration
+        # permanently, and re-running the migration only reported the
+        # completed migration without repairing it.
+        fixture = self.build_second_clone_legacy_history()
+        clone = fixture["clone"]
+        migrated = subprocess.run(
+            [sys.executable, str(STATE_SCRIPT), *fixture["arguments"]],
+            cwd=clone, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True)
+        self.assertEqual(migrated.returncode, 0, migrated.stderr)
+
+        def record_event(kind, evidence, event_id):
+            result = subprocess.run(
+                [sys.executable, str(STATE_SCRIPT), "trial-record",
+                 fixture["target_state"], "--run-id", "trial-run-1",
+                 "--event-id", event_id, "--event-type", kind,
+                 "--evidence-file", self.evidence_file(event_id, evidence)],
+                cwd=clone, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True)
+            if result.returncode != 0:
+                raise AssertionError(
+                    f"trial CLI failed in the second clone: {kind}: "
+                    f"{result.stderr}")
+            return result
+
+        record_event("delegated_attempt_started",
+                     {"attempt_id": "attempt-1"}, "event-close-1")
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1",
+                      "completion_digest": digest("completion")},
+                     "event-close-2")
+        record_event("delegated_attempt_closed",
+                     {"outcome": "rejected"}, "event-close-3")
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertTrue(record["reservations"]["trial-approval-1"]["closed"])
+        index = STATE_MODULE.necessity_index(clone)
+        legacy = json.loads(
+            (index.with_name(index.stem + ".trial-reservations.json")
+             ).read_text())
+        self.assertFalse(
+            legacy["reservations"]["trial-approval-1"]["closed"])
+        registered = self.register_control(repo=clone)
+        self.assertIn('"already_registered":true', registered.stdout)
+
+    def test_migration_refuses_record_bound_to_a_different_repository_name(self):
+        # A control record bound to a different repository full name
+        # under the same numeric identity is another repository's
+        # record. The formal migration must refuse it before mapping
+        # the clone or adopting any history, exactly as the dedicated
+        # registration refuses it: the numeric identity alone does
+        # not establish that the record belongs to the repository the
+        # operator names. Before this fix the migration checked only
+        # the identity, mapped the foreign clone into that record and
+        # completed the migration there; only the final confirmed
+        # read stopped, over a record already holding the foreign
+        # trial as its active execution.
+        fixture = self.build_second_clone_legacy_history()
+        clone = fixture["clone"]
+        self.remove_control_record()
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/different-repo.git"],
+                       cwd=self.repo, check=True)
+        try:
+            self.register_control(full_name="fixture/different-repo")
+        finally:
+            subprocess.run(["git", "config", "remote.origin.url",
+                            "https://example.invalid/fixture/trial-repo.git"],
+                           cwd=self.repo, check=True)
+        refused = subprocess.run(
+            [sys.executable, str(STATE_SCRIPT), *fixture["arguments"]],
+            cwd=clone, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("different repository binding", refused.stderr)
+        stem = STATE_MODULE.control_record_stem(
+            f"example.invalid/{self.repository_id}")
+        record = STATE_MODULE.control_read_record_file(
+            stem.with_suffix(".json"))
+        self.assertEqual(record["repository_full_name"],
+                         "fixture/different-repo")
+        clone_id = STATE_MODULE.necessity_common_identity(clone)
+        self.assertNotIn(clone_id, record["clone_identities"])
+        self.assertEqual(record["executions"], {})
+        self.assertEqual(record["reservations"], {})
+        self.assertEqual(record["migrations"], [])
+
     def test_migration_refuses_record_with_another_active_trial(self):
         # A migration into an existing control record completes by
         # fixing its target as the record's current trial. When the
