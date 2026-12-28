@@ -4116,16 +4116,20 @@ def necessity_private_destination(value: str, label: str) -> Path:
     return path
 
 
-def necessity_pointer(root: Path) -> dict[str, Any]:
-    value = cloud_exact(cloud_json(necessity_private_read(necessity_index(root))),
+def necessity_pointer_at(index: Path, identity: str) -> dict[str, Any]:
+    value = cloud_exact(cloud_json(necessity_private_read(index)),
         {"schema_version", "repository_digest", "state_path", "genesis_digest"}, "current execution pointer")
     if type(value["schema_version"]) is not int or value["schema_version"] != 1:
         raise StateError("current execution pointer protocol is unsupported")
-    if value["repository_digest"] != necessity_common_identity(root):
+    if value["repository_digest"] != identity:
         raise StateError("current execution pointer belongs to another repository")
     require_digest(value["genesis_digest"], "current execution genesis")
     necessity_private_destination(value["state_path"], "current execution path")
     return value
+
+
+def necessity_pointer(root: Path) -> dict[str, Any]:
+    return necessity_pointer_at(necessity_index(root), necessity_common_identity(root))
 
 
 def necessity_policy(path: str, commit: str | None, *, adopted: bool,
@@ -6043,6 +6047,16 @@ def necessity_init(args: argparse.Namespace, *, root: Path | None = None) -> Non
     if not timeout_input:
         index_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with contextlib.ExitStack() as admission_locks:
+        # The execution control record's lock comes first, in the
+        # order trial admission takes it (record, index, state), and
+        # is held through the final trial re-check and the state and
+        # index installation below: a trial in another clone reserves
+        # under this same lock, so holding it is what makes the
+        # repository-wide exclusion between the two admission forms
+        # hold. The first check above already read the registry, so
+        # requiring the record's lock path here adds no new refusal.
+        registry_lock = admission_locks.enter_context(with_lock(trial_registry_path(root)))
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
         retained_lock = (admission_locks.enter_context(necessity_read_lock(Path(state["prior_execution"]["state_path"])))
                          if independent_input else None)
         index_lock = admission_locks.enter_context(necessity_read_lock(index_path) if timeout_input else with_lock(index_path))
@@ -6060,8 +6074,9 @@ def necessity_init(args: argparse.Namespace, *, root: Path | None = None) -> Non
         if observed_pointer != previous_pointer_bytes:
             raise StateError("prospective current execution changed before admission")
         # Re-check the trial registry while holding the admission
-        # locks: trial admission takes the same index lock, so a trial
-        # admitted between the first check and this one is seen here.
+        # locks: trial admission takes the same record lock before
+        # reserving, so a trial admitted between the first check and
+        # this one is seen here.
         trial_require_no_active_reservation(root=root)
         if previous_pointer_bytes is not None:
             if maintenance_pending(previous_state):
@@ -7957,6 +7972,58 @@ def trial_require_no_active_reservation(*, root: Path | None = None) -> None:
         raise StateError("a delegated-write trial remains active; no other execution may start")
 
 
+def trial_clone_index_path(identity: str, clone: dict[str, Any]) -> Path:
+    """One registered clone's current-execution index, derived from
+    the control record's clone map alone, in the same two shapes
+    necessity_index resolves for the local clone: a clone with an
+    origin keeps its index in the account's shared state directory
+    under its own clone identity, and a clone without one keeps it
+    beside its Git common directory."""
+    if clone["origin_full_name"] is not None:
+        import pwd
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        return home / ".local/state/project-agent-workflow/current-executions" / (
+            identity.removeprefix("sha256:") + ".json")
+    return Path(clone["common_dir"]) / "project-agent-workflow-current-execution.json"
+
+
+def trial_require_no_active_execution_in_any_clone(record: dict[str, Any]) -> None:
+    """Refuse a trial start while any registered clone holds an
+    unfinished schema 8 execution.
+
+    The current-execution index is per clone, so the local check in
+    trial admission cannot see an execution another clone admitted,
+    however long ago it started: the repository-wide rule that a
+    trial excludes every other execution is judged against every
+    clone the control record maps, under the same exclusion the
+    local check applies (a schema 8 state that is not accepted).
+    A clone with no index has no current execution. An index that
+    is present but cannot be read, a pointer that does not bind
+    its own clone, or a pointed state that cannot be read stops
+    the start instead of reading as absence: a damaged or stale
+    registration must not silently reopen the exclusion. At
+    admission this runs under the record lock, which schema 8
+    admission also holds from its final check through its index
+    installation, so no admission of either form can interleave
+    with the reading.
+    """
+    for identity, clone in sorted(record["clone_identities"].items()):
+        index = trial_clone_index_path(identity, clone)
+        if not index.exists() and not index.is_symlink():
+            continue
+        try:
+            pointer = necessity_pointer_at(index, identity)
+            previous = read_state(Path(pointer["state_path"]))
+        except OSError as error:
+            raise StateError(
+                "a registered clone's current execution cannot be read; "
+                "trial admission stops") from error
+        if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION \
+                and previous["state"] != "accepted":
+            raise StateError(
+                "complete the current parent-direct execution before admitting a trial")
+
+
 def trial_write_registry(root: Path, registry: dict[str, Any]) -> None:
     # Compatibility writer for the reservation view: the reservations
     # are written back into the control record, and the execution
@@ -8395,6 +8462,11 @@ def trial_complete_pending_start(args: argparse.Namespace, *, root: Path, path: 
         entry = record["executions"].get(args.run_id)
         if entry is None or entry["pending_operation"] != pending:
             raise StateError("the pending trial start changed during its completion")
+        # The reservation predates this completion, so the cross-clone
+        # schema 8 check runs here as well: an execution another clone
+        # admitted before the reservation was recorded must not be
+        # joined by the trial this completion installs.
+        trial_require_no_active_execution_in_any_clone(record)
         if journal.exists() or journal.is_symlink():
             if journal.is_symlink() or not journal.is_file():
                 raise StateError("the interrupted trial journal is not a regular file")
@@ -8606,6 +8678,7 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
         previous = read_state(Path(pointer["state_path"]))
         if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION and previous["state"] != "accepted":
             raise StateError("complete the current parent-direct execution before admitting a trial")
+    trial_require_no_active_execution_in_any_clone(control_record)
     state = {"schema_version": TRIAL_SCHEMA_VERSION, "run_id": args.run_id, "state": "active",
              "work_reference": record["work_reference"], "source_head": args.source_head,
              "implementation_mode": "candidate", "execution_policy": policy, "trial": binding,
@@ -8641,6 +8714,8 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
             if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION \
                     and previous["state"] != "accepted":
                 raise StateError("complete the current parent-direct execution before admitting a trial")
+        _current_path, current_record = control_read_record(root)
+        trial_require_no_active_execution_in_any_clone(current_record)
         if path.exists() or path.is_symlink() or journal.exists() or journal.is_symlink():
             raise StateError("delegated-write trial destination already exists")
         trial_reserve_approval(root, binding["approval_id"], run_id=args.run_id,
