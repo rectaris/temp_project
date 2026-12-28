@@ -7421,6 +7421,185 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             f"example.invalid/{self.repository_id}")
         self.assertFalse(stem.with_suffix(".json").exists())
 
+    def build_second_clone_legacy_history(self):
+        """Two clones of one repository. The second clone ran a
+        closed trial and an active trial while it alone was
+        registered; the record is then removed and a legacy
+        reservation registry is written beside the second clone's
+        current-execution index, as the pre-redesign code left it.
+        The record is finally created from the first clone, which
+        carries no legacy history, so the second clone's history
+        stands outside an existing record. Returns the fixture
+        values the registration and migration tests assert on."""
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        self.commit_all("policy v2")
+
+        def acceptance(approval_id, issue_number, source_head):
+            record = self.trial_record(source_head=source_head)
+            record["trial_approval_id"] = approval_id
+            record["work_reference"] = {
+                "type": "issue_trial", "issue_number": issue_number,
+                "issue_url": f"https://example.invalid/issues/{issue_number}"}
+            relative = f"docs/agent/delegated-write-trials/{issue_number}-fixture.json"
+            path = self.repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+            return relative
+
+        old_relative = acceptance("trial-approval-old", 998,
+                                  self.git("rev-parse", "HEAD"))
+        old_publication = self.commit_all("old acceptance record")
+        target_relative = acceptance("trial-approval-1", 999,
+                                     self.git("rev-parse", "HEAD"))
+        head = self.commit_all("target acceptance record")
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/trial-repo.git"],
+                       cwd=self.repo, check=True)
+        clone = self.base / "clone2"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)],
+                       check=True)
+        subprocess.run(["git", "config", "remote.origin.url",
+                        "https://example.invalid/fixture/trial-repo.git"],
+                       cwd=clone, check=True)
+
+        def cli_clone(*arguments, check=True):
+            result = subprocess.run(
+                [sys.executable, str(STATE_SCRIPT), *arguments], cwd=clone,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if check and result.returncode != 0:
+                raise AssertionError(
+                    f"trial CLI failed in the second clone: {arguments}: "
+                    f"{result.stderr}")
+            return result
+
+        def record_event(state_path, run_id, kind, evidence, event_id):
+            return cli_clone("trial-record", state_path, "--run-id", run_id,
+                             "--event-id", event_id, "--event-type", kind,
+                             "--evidence-file",
+                             self.evidence_file(event_id, evidence))
+
+        self.register_control(repo=clone)
+        old_state = str(self.base / "clone2-old.state")
+        cli_clone("trial-init", old_state, "--run-id", "trial-run-0",
+                  "--execution-policy", "docs/agent/delegation-policy.json",
+                  "--execution-policy-commit", head,
+                  "--acceptance-record", old_relative,
+                  "--acceptance-publication-commit", old_publication,
+                  "--source-head", head)
+        record_event(old_state, "trial-run-0", "delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial",
+                      "basis_digest": ""}, "event-old-1")
+        record_event(old_state, "trial-run-0", "delegated_attempt_started",
+                     {"attempt_id": "attempt-1"}, "event-old-2")
+        record_event(old_state, "trial-run-0", "delegated_worker_finished",
+                     {"attempt_id": "attempt-1",
+                      "completion_digest": digest("completion")}, "event-old-3")
+        record_event(old_state, "trial-run-0", "delegated_attempt_closed",
+                     {"outcome": "rejected"}, "event-old-4")
+        target_state = str(self.base / "clone2-trial.state")
+        cli_clone("trial-init", target_state, "--run-id", "trial-run-1",
+                  "--execution-policy", "docs/agent/delegation-policy.json",
+                  "--execution-policy-commit", head,
+                  "--acceptance-record", target_relative,
+                  "--acceptance-publication-commit", head,
+                  "--source-head", head)
+        record_event(target_state, "trial-run-1", "delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial",
+                      "basis_digest": ""}, "event-1")
+        old_stored = json.loads(Path(old_state).read_text())
+        target_stored = json.loads(Path(target_state).read_text())
+        self.remove_control_record()
+        STATE_MODULE.control_pointer_path(clone).unlink(missing_ok=True)
+        index = STATE_MODULE.necessity_index(clone)
+        legacy = index.with_name(index.stem + ".trial-reservations.json")
+        self.addCleanup(legacy.unlink, missing_ok=True)
+        self.addCleanup(index.unlink, missing_ok=True)
+        STATE_MODULE.atomic_write_private_bytes(
+            legacy, STATE_MODULE.necessity_bytes(
+                {"schema_version": 1, "reservations": {
+                    "trial-approval-old": {
+                        "run_id": "trial-run-0", "state_path": old_state,
+                        "genesis_digest": old_stored["genesis_digest"],
+                        "closed": True},
+                    "trial-approval-1": {
+                        "run_id": "trial-run-1", "state_path": target_state,
+                        "genesis_digest": target_stored["genesis_digest"],
+                        "closed": False}}}),
+            create_new=True)
+        self.register_control()
+        cross_check = self.evidence_file("migration-cross-check", {
+            "clones_examined": 2, "duplicate_reservation_found": False,
+            "unexamined": [], "github_state_checked": True,
+            "review_residue_checked": True,
+            "notes": "validation fixture cross-check"})
+        arguments = ["execution-control-migrate", target_state,
+                     "--run-id", "trial-run-1",
+                     "--execution-policy", "docs/agent/delegation-policy.json",
+                     "--execution-policy-commit", head,
+                     "--controller-commit", control,
+                     "--repository-id", str(self.repository_id),
+                     "--repository-full-name", "fixture/trial-repo",
+                     "--repository-host", "example.invalid",
+                     "--basis", "validation fixture migration",
+                     "--cross-check-file", cross_check]
+        return {"arguments": arguments, "clone": clone,
+                "old_state": old_state, "target_state": target_state,
+                "head": head, "control": control}
+
+    def test_registration_refuses_clone_with_unimported_legacy_history(self):
+        # A second clone whose own legacy reservation registry holds
+        # trial history the existing control record does not carry
+        # must not be added to the record by the dedicated
+        # registration: a later start consults the record alone, so
+        # registering would discard the consumed approval and the
+        # unclosed trial the registry records. The registration
+        # refuses, adds no mapping, and leaves the clone to the
+        # formal migration.
+        fixture = self.build_second_clone_legacy_history()
+        clone = fixture["clone"]
+        with self.assertRaises(AssertionError) as caught:
+            self.register_control(repo=clone)
+        self.assertIn("legacy reservation registry", str(caught.exception))
+        self.assertIn("does not carry", str(caught.exception))
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        clone_id = STATE_MODULE.necessity_common_identity(clone)
+        self.assertNotIn(clone_id, record["clone_identities"])
+        self.assertEqual(record["reservations"], {})
+
+    def test_migration_registers_clone_and_imports_its_legacy_history(self):
+        # The formal migration is the path the registration refusal
+        # names: run from the unregistered second clone, it maps the
+        # clone into the existing record in the same write that
+        # prepares the migration and carries the clone's legacy
+        # history into the record — the closed trial's reservation
+        # and confirmed execution entry alike — before completing.
+        # With the history adopted, the dedicated registration then
+        # finds the clone already registered and passes its check.
+        fixture = self.build_second_clone_legacy_history()
+        clone = fixture["clone"]
+        migrated = subprocess.run(
+            [sys.executable, str(STATE_SCRIPT), *fixture["arguments"]],
+            cwd=clone, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True)
+        self.assertEqual(migrated.returncode, 0, migrated.stderr)
+        self.assertIn('"stage":"completed"', migrated.stdout)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        clone_id = STATE_MODULE.necessity_common_identity(clone)
+        self.assertIn(clone_id, record["clone_identities"])
+        self.assertEqual(set(record["reservations"]),
+                         {"trial-approval-old", "trial-approval-1"})
+        self.assertTrue(record["reservations"]["trial-approval-old"]["closed"])
+        imported = record["executions"]["trial-run-0"]
+        self.assertEqual(imported["approval_id"], "trial-approval-old")
+        self.assertTrue(imported["closed"])
+        self.assertEqual(record["current_trial"], "trial-run-1")
+        registered = self.register_control(repo=clone)
+        self.assertIn('"already_registered":true', registered.stdout)
+
     def test_migration_refuses_record_with_another_active_trial(self):
         # A migration into an existing control record completes by
         # fixing its target as the record's current trial. When the

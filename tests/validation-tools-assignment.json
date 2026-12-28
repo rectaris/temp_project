@@ -206,6 +206,8 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_control_registration_is_shared_across_clones", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_registers_a_trial_created_without_a_record", "seconds": 9.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_imports_legacy_reservation_history", "seconds": 9.0, "shard": "shard-2"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_registration_refuses_clone_with_unimported_legacy_history", "seconds": 12.0, "shard": "shard-2"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_registers_clone_and_imports_its_legacy_history", "seconds": 12.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_prepared_migration_refuses_normal_operations", "seconds": 9.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_initial_registration_refuses_legacy_trial_history", "seconds": 9.0, "shard": "shard-4"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_refuses_record_with_another_active_trial", "seconds": 12.0, "shard": "shard-5"},
