@@ -1689,23 +1689,36 @@ for line in sys.stdin:
         self.assertEqual(1, receipt["schema_version"])
         self.assertEqual(self.execution.digest(session), receipt["reviewer_session_digest"])
         evidence = json.loads((destination / "trial-diagnosis-evidence.json").read_text())
+        # The diagnosis evidence file carries only the event fields
+        # collection can fill: the failure_diagnosis event evidence is
+        # exact-shaped, so the manifest digest and the finding
+        # severities collection confirmed travel in a separate
+        # collection file that is never recorded as event evidence.
+        self.assertEqual({"handoff_digest", "receipt_digest"}, set(evidence))
         self.assertEqual(process["trial"]["diagnosis"]["failed_handoff_digest"],
                          evidence["handoff_digest"])
         self.assertEqual(self.execution.canonical_digest(receipt), evidence["receipt_digest"])
-        self.assertEqual([], evidence["finding_severities"])
-        # The parent completes the event evidence from the diagnosis
-        # evidence collect wrote and records the diagnosis: an
-        # inconclusive result is recorded and the hold stays latched,
-        # so a further diagnosis remains possible.
-        event_evidence = {"handoff_digest": evidence["handoff_digest"],
-                          "receipt_digest": evidence["receipt_digest"],
-                          "reproduction_digest": self.execution.digest("reproduction"),
-                          "diagnosis_result": "inconclusive", "classification": "none",
-                          "invariant_affected": False}
+        collection = json.loads((destination / "trial-diagnosis-collection.json").read_text())
+        self.assertEqual({"manifest_digest", "finding_severities"}, set(collection))
         manifest = process["manifest_path"]
+        self.assertEqual(
+            self.execution.STATE_MODULE.review_route_manifest_digest(Path(manifest)),
+            collection["manifest_digest"])
+        self.assertEqual([], collection["finding_severities"])
+        # The parent completes the very evidence file collection
+        # wrote, adding the remaining event fields, and records the
+        # diagnosis from it: an inconclusive result is recorded and
+        # the hold stays latched, so a further diagnosis remains
+        # possible.
+        evidence["reproduction_digest"] = self.execution.digest("reproduction")
+        evidence["diagnosis_result"] = "inconclusive"
+        evidence["classification"] = "none"
+        evidence["invariant_affected"] = False
+        evidence_path = destination / "trial-diagnosis-evidence.json"
+        evidence_path.write_text(json.dumps(evidence, sort_keys=True) + "\n")
         trial.cli("trial-record", state_path, "--run-id", "trial-run-1",
                   "--event-id", "event-diagnosis", "--event-type", "failure_diagnosis",
-                  "--evidence-file", trial.evidence_file("evidence-diagnosis", event_evidence),
+                  "--evidence-file", str(evidence_path),
                   "--review-receipt", str(destination / "receipt.json"),
                   "--review-resource-manifest", manifest)
         stored = json.loads(Path(state_path).read_text())
