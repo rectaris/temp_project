@@ -9120,6 +9120,30 @@ def control_clone_mapping(root: Path, *, origin_observed: bool,
     }
 
 
+def control_reservation_carries(record_entry: dict[str, Any] | None,
+                                legacy_entry: dict[str, Any]) -> bool:
+    """Whether a control-record reservation carries a legacy entry.
+
+    The binding — the run identity, the state path and the genesis —
+    is fixed when the history is adopted and never changes afterwards,
+    so it must agree exactly. The closure flag is not part of the
+    binding: the legacy registry is never written again, so a trial
+    the record has since confirmed closed legitimately stands closed
+    in the record while its legacy entry still reads open. The
+    reverse never holds: a closure the legacy registry records must
+    stand closed in the record, or the record has lost a closure the
+    history adopted. This mirrors the confirmed read, which likewise
+    refuses a record reservation closed over a trial that is not
+    terminal, never the other way around.
+    """
+    if record_entry is None:
+        return False
+    return (record_entry["run_id"] == legacy_entry["run_id"]
+            and record_entry["state_path"] == legacy_entry["state_path"]
+            and record_entry["genesis_digest"] == legacy_entry["genesis_digest"]
+            and (record_entry["closed"] or not legacy_entry["closed"]))
+
+
 def execution_control_init(args: argparse.Namespace) -> None:
     """The dedicated initial registration of a repository's control record.
 
@@ -9166,11 +9190,15 @@ def execution_control_init(args: argparse.Namespace) -> None:
             # a consumed approval be reserved again and would let
             # another execution start over an unclosed trial. History
             # the formal migration already carried into the record
-            # compares equal and passes; anything else stops the
+            # passes: the comparison binds the reservation's identity,
+            # not its closure flag, because the legacy registry is
+            # never written again and a closure the record has since
+            # confirmed cannot appear in it. Anything else stops the
             # registration and leaves the clone to the formal
             # migration, which adopts the history.
             legacy = trial_read_legacy_registry(root)
-            if any(record["reservations"].get(approval_id) != entry
+            if any(not control_reservation_carries(
+                    record["reservations"].get(approval_id), entry)
                    for approval_id, entry
                    in legacy["reservations"].items()):
                 raise StateError(
@@ -9408,7 +9436,10 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
         fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
         if record_file.exists():
             record = control_read_record_file(record_file)
-            if record["repository_identity"] != identity:
+            if (record["repository_identity"] != identity
+                    or record["repository_host"] != host
+                    or record["repository_id"] != args.repository_id
+                    or record["repository_full_name"] != full_name):
                 raise StateError(
                     "an execution control record with a different repository "
                     "binding already exists")
