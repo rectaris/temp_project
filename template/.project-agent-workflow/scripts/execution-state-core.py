@@ -9156,6 +9156,28 @@ def execution_control_init(args: argparse.Namespace) -> None:
                 raise StateError(
                     "an execution control record with a different repository "
                     "binding already exists")
+            # The legacy reservation registry beside this clone's
+            # current-execution index is the only record of trials
+            # this clone ran before the control record existed. The
+            # fresh-record path below refuses to register over it;
+            # adding this clone to an existing record needs the same
+            # protection, because a later start consults the control
+            # record alone: history left outside the record would let
+            # a consumed approval be reserved again and would let
+            # another execution start over an unclosed trial. History
+            # the formal migration already carried into the record
+            # compares equal and passes; anything else stops the
+            # registration and leaves the clone to the formal
+            # migration, which adopts the history.
+            legacy = trial_read_legacy_registry(root)
+            if any(record["reservations"].get(approval_id) != entry
+                   for approval_id, entry
+                   in legacy["reservations"].items()):
+                raise StateError(
+                    "the legacy reservation registry holds trial history "
+                    "for this clone that the execution control record "
+                    "does not carry; registering the clone would discard "
+                    "it — use the formal migration")
             if clone_id in record["clone_identities"]:
                 control_write_pointer(root, identity)
                 print(json.dumps({
@@ -9390,11 +9412,21 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 raise StateError(
                     "an execution control record with a different repository "
                     "binding already exists")
-            clone_id = necessity_common_identity(root)
+            clone_id, mapping = control_clone_mapping(
+                root, origin_observed=binding is not None,
+                full_name=full_name)
             if clone_id not in record["clone_identities"]:
-                raise StateError(
-                    "the migration clone is not registered in the existing "
-                    "control record; run the dedicated registration first")
+                # The dedicated registration refuses a clone whose
+                # legacy trial history the record does not carry, so
+                # such a clone can enter an existing record only
+                # through this migration. The migration maps the
+                # clone in the same record write that prepares the
+                # migration, and a prepared migration refuses every
+                # normal operation until it completes, so the clone
+                # is never observable as registered while its history
+                # is still outside the record: the mapping takes
+                # effect together with the history adopted here.
+                record["clone_identities"][clone_id] = mapping
             migration = next(
                 (item for item in record["migrations"]
                  if item["migration_id"] == migration_id), None)
