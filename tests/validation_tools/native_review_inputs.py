@@ -1549,6 +1549,262 @@ for line in sys.stdin:
         self.assertIsNotNone(stored["current_work"]["review"])
         self.assertEqual([], stored["current_work"]["review"]["evidence"]["finding_severities"])
 
+    def diagnosis_hold_fixture(self):
+        """One trial whose candidate failed validation with a content
+        failure after a recorded parent review, so its diagnosis hold
+        is latched and a diagnosis review is the only review left."""
+        trial, state_path, worktree, candidate_digest = self.trial_fixture()
+        receipt_path, manifest_path, review_evidence = trial.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest)
+        trial.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                  "--event-id", "event-review", "--event-type", "parent_review",
+                  "--evidence-file", trial.evidence_file("evidence-review", review_evidence),
+                  "--review-receipt", receipt_path,
+                  "--review-resource-manifest", manifest_path)
+        commands = [{"command": "focused-check", "exit_code": 0,
+                     "output_digest": self.execution.digest("focused-check")},
+                    {"command": "authoritative-check", "exit_code": 1,
+                     "output_digest": self.execution.digest("authoritative-check")}]
+        handoff_evidence = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                            "diff_digest": candidate_digest,
+                            "base_head": json.loads(Path(state_path).read_text())["source_head"],
+                            "preflight_passed": True, "commands": commands,
+                            "failure_classification": "content",
+                            "attestation_digest": self.execution.digest("attestation")}
+        attestation = trial.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", handoff_evidence)
+        trial.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                  "--event-id", "event-handoff", "--event-type", "validation_handoff_recorded",
+                  "--evidence-file", trial.evidence_file("evidence-handoff", handoff_evidence),
+                  "--handoff-attestation", attestation)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertTrue(stored["current_work"]["diagnosis_hold"])
+        return trial, state_path, worktree, candidate_digest, review_evidence
+
+    def install_trial_dispatch_peers(self, trial):
+        inventory = load_module(ROOT / "scripts/project_workflow/copier_inventory.py",
+                                "native_trial_diagnosis_inventory")
+        for relative in inventory.SOURCE_REQUIRED:
+            if relative == "docs/agent/delegation-policy.json":
+                continue  # The fixture's own adopted policy is already in place.
+            if relative.startswith(("scripts/", "docs/agent/")):
+                destination = trial.repo / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, destination)
+        for relative in ("scripts/check-external-service-policy.py",
+                         "template/.project-agent-workflow/scripts/check-external-service-policy.py",
+                         "docs/agent/external-services.yaml",
+                         ".codex/hooks/agent_log_event.py",
+                         ".project-agent-workflow/hooks/agent_log_event.py",
+                         "template/.project-agent-workflow/scripts/import-codex-transcript.py"):
+            destination = trial.repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+        session = "trial-dispatch-offline-session"
+        (trial.repo / "trial-app-server.py").write_text(TRIAL_APP_SERVER_PEER)
+        (trial.repo / "trial-exec.py").write_text(
+            TRIAL_EXEC_PEER.replace("__SESSION__", session))
+        python = shlex.quote(str(Path(sys.executable).resolve()))
+        for entry, script in (("app-server", "trial-app-server.py"), ("exec", "trial-exec.py")):
+            target = shlex.quote(str(trial.repo / script))
+            (trial.repo / entry).write_text(f'exec {python} -I -S -B {target} "$@"\n')
+        selected = shutil.which("bash", path=os.defpath)
+        if selected is None:
+            self.skipTest("The offline native CLI fixture requires an existing Bash ELF")
+        binary = Path(selected).resolve()
+        with binary.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                self.skipTest("The native executable boundary requires an existing ELF")
+            stream.seek(0)
+            binary_digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        account = trial.base / "synthetic-trial-account"
+        account.mkdir(mode=0o700)
+        environment = dict(os.environ)
+        environment.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, CODEX_HOME=str(account))
+        return binary, binary_digest, account, environment, session
+
+    def dispatch_trial(self, trial, state_path, worktree, purpose, destination,
+                       native_run_id, binary, binary_digest, account, environment):
+        return self.command(
+            [sys.executable, "-I", "-B", self.test_entry, "dispatch-native-review",
+             "--purpose", purpose, "--plan-execution-state", state_path,
+             "--orchestration-run-id", "trial-run-1", "--native-run-id", native_run_id,
+             "--native-executable", binary, "--native-executable-digest", binary_digest,
+             "--native-account-home", account, "--evidence-directory", destination,
+             "--provider-configured", "--task-authorized",
+             "--trial-candidate-worktree", str(worktree)],
+            trial.repo, env=environment, check=False, timeout=60)
+
+    def test_trial_prepare_diagnosis_passes_only_under_the_diagnosis_hold(self):
+        trial, state_path, worktree, _, _ = self.diagnosis_hold_fixture()
+        session_digest = self.execution.digest("trial-diagnosis-offline-session")
+        stored = json.loads(Path(state_path).read_text())
+        handoff_digest = stored["current_work"]["validation_handoff"]["event_digest"]
+        result = self.prepare_trial(trial, state_path, worktree, session_digest,
+                                    "--purpose", "diagnosis")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("Failed validation handoff event: " + handoff_digest, result.stdout)
+        self.assertIn("Failure classification: content", result.stdout)
+        packet = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(session_digest, packet["reviewer_session_digest"])
+        # The parent review purpose stays refused while the hold is
+        # latched, and a diagnosis is refused before any hold exists.
+        refused = self.prepare_trial(trial, state_path, worktree, session_digest)
+        self.assertNotEqual(0, refused.returncode)
+        trial, state_path, worktree, _ = self.trial_fixture()
+        refused = self.prepare_trial(trial, state_path, worktree, session_digest,
+                                     "--purpose", "diagnosis")
+        self.assertNotEqual(0, refused.returncode)
+
+    def test_trial_diagnosis_dispatch_and_collect_produce_failure_diagnosis_inputs(self):
+        trial, state_path, worktree, candidate_digest, _ = self.diagnosis_hold_fixture()
+        binary, binary_digest, account, environment, session = \
+            self.install_trial_dispatch_peers(trial)
+        destination = trial.base / "synthetic-trial-diagnosis-effect"
+        result = self.dispatch_trial(trial, state_path, worktree, "diagnosis", destination,
+                                     "trial-diagnosis-native-run", binary, binary_digest,
+                                     account, environment)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        process = json.loads((destination / "process.json").read_text())
+        self.assertEqual("completed", process["outcome"])
+        self.assertEqual("diagnosis", process["purpose"])
+        stored = json.loads(Path(state_path).read_text())
+        self.assertEqual(
+            stored["current_work"]["validation_handoff"]["event_digest"],
+            process["trial"]["diagnosis"]["failed_handoff_digest"])
+        self.assertEqual(
+            stored["current_work"]["review"]["evidence"]["receipt_digest"],
+            process["trial"]["diagnosis"]["basis_receipt_digest"])
+        collected = self.command(
+            [sys.executable, "-I", "-B", self.test_entry, "collect-native-review",
+             "--evidence-directory", destination, "--event-id", "event-diagnosis"],
+            trial.repo, check=False, timeout=60)
+        self.assertEqual(0, collected.returncode, collected.stdout + collected.stderr)
+        summary = json.loads(collected.stdout)
+        self.assertEqual("diagnosis", summary["purpose"])
+        self.assertFalse(summary["receipt_admitted"])
+        command = summary["parent_command"]
+        self.assertIn("failure_diagnosis", command)
+        receipt = json.loads((destination / "receipt.json").read_text())
+        self.assertEqual(1, receipt["schema_version"])
+        self.assertEqual(self.execution.digest(session), receipt["reviewer_session_digest"])
+        evidence = json.loads((destination / "trial-diagnosis-evidence.json").read_text())
+        self.assertEqual(process["trial"]["diagnosis"]["failed_handoff_digest"],
+                         evidence["handoff_digest"])
+        self.assertEqual(self.execution.canonical_digest(receipt), evidence["receipt_digest"])
+        self.assertEqual([], evidence["finding_severities"])
+        # The parent completes the event evidence from the diagnosis
+        # evidence collect wrote and records the diagnosis: an
+        # inconclusive result is recorded and the hold stays latched,
+        # so a further diagnosis remains possible.
+        event_evidence = {"handoff_digest": evidence["handoff_digest"],
+                          "receipt_digest": evidence["receipt_digest"],
+                          "reproduction_digest": self.execution.digest("reproduction"),
+                          "diagnosis_result": "inconclusive", "classification": "none",
+                          "invariant_affected": False}
+        manifest = process["manifest_path"]
+        trial.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                  "--event-id", "event-diagnosis", "--event-type", "failure_diagnosis",
+                  "--evidence-file", trial.evidence_file("evidence-diagnosis", event_evidence),
+                  "--review-receipt", str(destination / "receipt.json"),
+                  "--review-resource-manifest", manifest)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertIsNotNone(stored["current_work"]["diagnosis"])
+        self.assertTrue(stored["current_work"]["diagnosis_hold"])
+        self.assertIsNone(stored["current_work"]["diagnosis_outcome"])
+
+    def test_trial_diagnosis_dispatch_claim_chains_on_the_basis_receipt(self):
+        reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py",
+                             "trial_diagnosis_claim_reader")
+        controller = load_module(ROOT / "scripts/execution-state-core.py",
+                                 "trial_diagnosis_claim_control")
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                fixture, runner, _ = self.fixture(generated=generated)
+                module = self.effect_module(generated)
+                state = fixture.snapshot()
+                candidate = "sha256:" + "c" * 64
+                handoff = "sha256:" + "e" * 64
+                basis = "sha256:" + "f" * 64
+
+                def packet(session):
+                    return {"run_id": fixture.run_id, "approval_id": "trial-approval-fixture",
+                            "attempt_id": "attempt-1", "candidate_diff_digest": candidate,
+                            "reviewer_session_digest": session}
+
+                def record(session, number, purpose="diagnosis", link_basis=basis):
+                    trial = {"approval_id": "trial-approval-fixture",
+                             "attempt_id": "attempt-1", "candidate_diff_digest": candidate}
+                    if purpose == "diagnosis":
+                        trial["diagnosis"] = {"failed_handoff_digest": handoff,
+                                              "basis_receipt_digest": link_basis}
+                    return {"repository_root": str(fixture.repo),
+                            "state_path": str(fixture.state),
+                            "run_id": fixture.run_id, "purpose": purpose,
+                            "packet": packet(session),
+                            "packet_digest": controller.canonical_digest(packet(session)),
+                            "request_digest": controller.digest(b"request"),
+                            "preparation_digest": controller.digest(b"prepared"),
+                            "runtime": {"fixture": "no process"},
+                            "native_run_id": "trial-diagnosis-" + str(number),
+                            "trial": trial}
+
+                first = fixture.base / "trial-diagnosis-effect-1"
+                first.mkdir(mode=0o700)
+                path, _, _ = module._claim_dispatch(
+                    reader, controller, state, record("sha256:" + "a" * 64, 1), first)
+                original = path.read_bytes()
+                # A second diagnosis dispatch for the same failure and
+                # the same basis meets the standing claim even though
+                # its fresh session changes the packet digest.
+                second = fixture.base / "trial-diagnosis-effect-2"
+                second.mkdir(mode=0o700)
+                with self.assertRaises(FileExistsError):
+                    module._claim_dispatch(
+                        reader, controller, state, record("sha256:" + "b" * 64, 2), second)
+                self.assertEqual(original, path.read_bytes())
+                # A parent review of the same candidate is a different
+                # effect, and a diagnosis chained from a new basis (a
+                # recorded diagnosis) is a different claim as well.
+                third = fixture.base / "trial-diagnosis-effect-3"
+                third.mkdir(mode=0o700)
+                review_path, _, _ = module._claim_dispatch(
+                    reader, controller, state,
+                    record("sha256:" + "b" * 64, 3, purpose="review"), third)
+                self.assertNotEqual(path, review_path)
+                fourth = fixture.base / "trial-diagnosis-effect-4"
+                fourth.mkdir(mode=0o700)
+                next_path, _, _ = module._claim_dispatch(
+                    reader, controller, state,
+                    record("sha256:" + "b" * 64, 4, link_basis="sha256:" + "d" * 64), fourth)
+                self.assertNotEqual(path, next_path)
+
+    def test_trial_diagnosis_collect_refuses_a_recorded_receipt(self):
+        parent_receipt = "sha256:" + "a" * 64
+        diagnosis_receipt = "sha256:" + "b" * 64
+
+        def state_with(review=None, diagnosis=None):
+            def slot(digest):
+                return None if digest is None else {"evidence": {"receipt_digest": digest}}
+            return {"current_work": {"review": slot(review), "diagnosis": slot(diagnosis)}}
+
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                module = self.effect_module(generated)
+                # The pre-failure parent review's receipt is refused,
+                # and so is an earlier diagnosis's receipt, while a
+                # fresh receipt passes the same check collection runs.
+                with self.assertRaises(module.ExecutionError):
+                    module.require_fresh_trial_diagnosis_receipt(
+                        state_with(review=parent_receipt), parent_receipt)
+                with self.assertRaises(module.ExecutionError):
+                    module.require_fresh_trial_diagnosis_receipt(
+                        state_with(review=parent_receipt, diagnosis=diagnosis_receipt),
+                        diagnosis_receipt)
+                module.require_fresh_trial_diagnosis_receipt(
+                    state_with(review=parent_receipt, diagnosis=diagnosis_receipt),
+                    "sha256:" + "c" * 64)
+
     def test_missing_registry_lock_is_refused_not_recreated(self):
         fixture, runner, _ = self.fixture()
         fixture.reserve_review()
