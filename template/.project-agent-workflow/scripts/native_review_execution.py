@@ -436,10 +436,19 @@ def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
 def _claim_record(controller: Any, state: dict[str, Any], record: dict[str, Any], directory: Path):
     reservation = record["packet"].get("review_reservation_digest")
     if "trial" in record:
-        # A trial has no review reservation to key the claim by; its
-        # packet digest binds the run, approval, attempt, candidate and
-        # reviewer session, so it is the claim identity instead.
-        key = {"trial_packet_digest": record["packet_digest"]}
+        # A trial has no review reservation to key the claim by. The
+        # claim identity is the run, approval, attempt and candidate the
+        # packet binds, without the reviewer session: dispatch creates a
+        # fresh session every time, so a key covering the session would
+        # name a new claim on each dispatch and the one-shot protection
+        # the reservation key gives a plan review would never engage.
+        # The session stays in the claim contents through the packet
+        # digest the claim itself carries.
+        packet = record["packet"]
+        identity = {"run_id": packet["run_id"], "approval_id": packet["approval_id"],
+                    "attempt_id": packet["attempt_id"],
+                    "candidate_diff_digest": packet["candidate_diff_digest"]}
+        key = {"trial_identity_digest": controller.canonical_digest(identity)}
     elif record["purpose"] == "route":
         key = {"route_packet_digest": record["packet_digest"]}
     else:
