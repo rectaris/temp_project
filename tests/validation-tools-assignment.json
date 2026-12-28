@@ -207,6 +207,7 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_registers_a_trial_created_without_a_record", "seconds": 9.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_imports_legacy_reservation_history", "seconds": 9.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_registration_refuses_clone_with_unimported_legacy_history", "seconds": 12.0, "shard": "shard-2"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_registration_names_closed_only_legacy_history_as_unsupported", "seconds": 12.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_registers_clone_and_imports_its_legacy_history", "seconds": 12.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_registration_accepts_closure_confirmed_after_migration", "seconds": 12.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_migration_refuses_record_bound_to_a_different_repository_name", "seconds": 12.0, "shard": "shard-2"},

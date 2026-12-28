@@ -7569,6 +7569,49 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertNotIn(clone_id, record["clone_identities"])
         self.assertEqual(record["reservations"], {})
 
+    def test_registration_names_closed_only_legacy_history_as_unsupported(self):
+        # A second clone whose legacy reservation registry holds
+        # only closed trials the existing control record does not
+        # carry has no import path at all: closed history is adopted
+        # only as part of a formal migration whose target is an
+        # unclosed trial, so directing the clone to the migration
+        # would name a remedy that cannot accept it. The refusal
+        # names the unsupported state, asks for the evidence to be
+        # preserved for recovery assessment, and leaves the control
+        # record byte-for-byte unchanged. The same exclusion applies
+        # when no control record exists yet — an absent record
+        # carries no reservations — so initial registration of the
+        # same clone refuses with the same diagnostic and creates
+        # no record.
+        fixture = self.build_second_clone_legacy_history()
+        clone = fixture["clone"]
+        index = STATE_MODULE.necessity_index(clone)
+        legacy = index.with_name(index.stem + ".trial-reservations.json")
+        registry = json.loads(legacy.read_text())
+        registry["reservations"] = {
+            approval_id: entry
+            for approval_id, entry in registry["reservations"].items()
+            if entry["closed"]}
+        STATE_MODULE.atomic_write_private_bytes(
+            legacy, STATE_MODULE.necessity_bytes(registry),
+            create_new=False)
+        stem = STATE_MODULE.control_record_stem(
+            f"example.invalid/{self.repository_id}")
+        record_file = stem.with_suffix(".json")
+        before = record_file.read_bytes()
+        with self.assertRaises(AssertionError) as caught:
+            self.register_control(repo=clone)
+        self.assertIn("only closed trial history", str(caught.exception))
+        self.assertIn("cannot be imported", str(caught.exception))
+        self.assertIn("recovery assessment", str(caught.exception))
+        self.assertNotIn("use the formal migration", str(caught.exception))
+        self.assertEqual(record_file.read_bytes(), before)
+        self.remove_control_record()
+        with self.assertRaises(AssertionError) as caught:
+            self.register_control(repo=clone)
+        self.assertIn("only closed trial history", str(caught.exception))
+        self.assertFalse(record_file.exists())
+
     def test_migration_registers_clone_and_imports_its_legacy_history(self):
         # The formal migration is the path the registration refusal
         # names: run from the unregistered second clone, it maps the
