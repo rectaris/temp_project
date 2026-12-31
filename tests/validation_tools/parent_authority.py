@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import chdir
 
 import ctypes
+import hashlib
 import os
 import json
 import stat
@@ -269,7 +270,17 @@ class ParentAuthorityTest(unittest.TestCase):
         return self.module.verify_bundle(repo or self.repo, self.bundle, self.commit, "refs/heads/dev", result["manifest_digest"])
 
     def test_root_generated_modules_and_commands_are_identical(self) -> None:
-        self.assertEqual((ROOT / "scripts/project_workflow/parent_authority.py").read_bytes(), (ROOT / "template/.project-agent-workflow/scripts/parent_authority.py").read_bytes())
+        # Distribution freeze (Issue #288): the generated library module is
+        # pinned to the v1.12.0 distribution baseline instead of matching the
+        # root module byte for byte. The digest below is the same value
+        # pinned in FROZEN_DISTRIBUTION_FILES in
+        # scripts/check-copier-template.py; the two are updated together by
+        # the freeze-baseline update procedure. The generated CLI below keeps
+        # its byte identity with the root CLI.
+        self.assertEqual(
+            hashlib.sha256((ROOT / "template/.project-agent-workflow/scripts/parent_authority.py").read_bytes()).hexdigest(),
+            "9eb45dcc40c802fc4298f458227ab9f3dbab740b13ba9aabff064e2395bd3d72",
+        )
         self.assertEqual((ROOT / "scripts/parent-authority.py").read_bytes(), (ROOT / "template/.project-agent-workflow/scripts/parent-authority.py").read_bytes())
         for path in [ROOT / "scripts/parent-authority.py", ROOT / "template/.project-agent-workflow/scripts/parent-authority.py"]:
             process = subprocess.run(["python3", "-I", "-S", str(path), "--help"], capture_output=True, text=True, timeout=10)

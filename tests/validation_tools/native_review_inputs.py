@@ -727,10 +727,18 @@ for line in sys.stdin:
                 with patch.dict(os.environ, {**proxy_values, "ALL_PROXY": "",
                                              "UNRELATED_PRIVATE_ENV": "PRIVATE_ENV_SENTINEL"}, clear=True):
                     child = module.process_environment("proxy-forwarding")
-                    for name, value in proxy_values.items():
-                        if name != "ALL_PROXY":
-                            self.assertEqual(child[name], value)
-                    self.assertNotIn("ALL_PROXY", child)
+                    if generated:
+                        # Distribution freeze (Issue #288): the generated
+                        # module stays at the v1.12.0 baseline, which builds
+                        # a fixed environment and forwards no proxy settings.
+                        # Proxy forwarding is verified on the root module
+                        # only until it is distributed again.
+                        self.assertTrue(set(proxy_values).isdisjoint(child))
+                    else:
+                        for name, value in proxy_values.items():
+                            if name != "ALL_PROXY":
+                                self.assertEqual(child[name], value)
+                        self.assertNotIn("ALL_PROXY", child)
                     self.assertNotIn("UNRELATED_PRIVATE_ENV", child)
                 with patch.dict(os.environ, {}, clear=True):
                     child = module.process_environment("no-proxy-settings")
@@ -805,7 +813,10 @@ for line in sys.stdin:
     def test_trial_dispatch_claim_ignores_the_fresh_reviewer_session(self):
         reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "trial_claim_reader")
         controller = load_module(ROOT / "scripts/execution-state-core.py", "trial_claim_control")
-        for generated in (False, True):
+        # Distribution freeze (Issue #288): trial dispatch handling exists
+        # only in the root module; the generated module stays at the
+        # v1.12.0 baseline without it, so this runs on the root side only.
+        for generated in (False,):
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated)
                 module = self.effect_module(generated)
@@ -1751,7 +1762,9 @@ for line in sys.stdin:
                              "trial_diagnosis_claim_reader")
         controller = load_module(ROOT / "scripts/execution-state-core.py",
                                  "trial_diagnosis_claim_control")
-        for generated in (False, True):
+        # Distribution freeze (Issue #288): as in the trial dispatch claim
+        # test above, this runs on the root side only.
+        for generated in (False,):
             with self.subTest(generated=generated):
                 fixture, runner, _ = self.fixture(generated=generated)
                 module = self.effect_module(generated)
@@ -1825,7 +1838,9 @@ for line in sys.stdin:
                 diagnosis_slot["prior_receipt_digests"] = list(prior)
             return {"current_work": {"review": slot(review), "diagnosis": diagnosis_slot}}
 
-        for generated in (False, True):
+        # Distribution freeze (Issue #288): the fresh-diagnosis-receipt
+        # check exists only in the root module, so this runs there only.
+        for generated in (False,):
             with self.subTest(generated=generated):
                 module = self.effect_module(generated)
                 # The pre-failure parent review's receipt is refused,
@@ -2869,6 +2884,11 @@ for line in sys.stdin:
             fixture_root = Path(directory)
             required = [path for pair in pairs for path in pair]
             required.extend((inventory_path, "tests/test-validation-tools.py"))
+            # Distribution freeze (Issue #288): the distributed copies are
+            # pinned by the frozen-distribution check instead of by byte
+            # equality with the root copies, so the fixture also carries
+            # every frozen file for that check to run against.
+            required.extend(checker.FROZEN_DISTRIBUTION_FILES)
             for relative in required:
                 target = fixture_root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -2883,8 +2903,14 @@ for line in sys.stdin:
                     checker.require_native_review_inputs()
                 self.assertEqual(rejected.exception.code, 1)
 
+            def require_frozen_refusal():
+                with self.assertRaises(SystemExit) as rejected:
+                    checker.require_frozen_distribution_files()
+                self.assertEqual(rejected.exception.code, 1)
+
             with patch.object(checker, "ROOT", fixture_root), patch("sys.stderr", errors):
                 checker.require_native_review_inputs()
+                checker.require_frozen_distribution_files()
                 for root_path, template_path in pairs:
                     counterpart = fixture_root / template_path
                     original_bytes = counterpart.read_bytes()
@@ -2896,7 +2922,7 @@ for line in sys.stdin:
                                     counterpart.write_bytes(original_bytes + b"\n# private drift\n")
                                 else:
                                     counterpart.chmod(original_mode ^ 0o100)
-                                require_refusal()
+                                require_frozen_refusal()
                             finally:
                                 counterpart.write_bytes(original_bytes)
                                 counterpart.chmod(original_mode)
@@ -2923,6 +2949,7 @@ for line in sys.stdin:
                                         checker.GENERATED_REQUIRED = generated_members
                                         inventory.write_text(original_update)
                 checker.require_native_review_inputs()
+                checker.require_frozen_distribution_files()
 
     def test_guidance_keeps_unchanged_hunks_but_requires_changed_and_normative_sources(self):
         original = [f"line-{index}\n".encode() for index in range(80)]
