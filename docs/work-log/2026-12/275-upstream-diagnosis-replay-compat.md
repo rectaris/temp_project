@@ -1,7 +1,7 @@
 # 上流対応: 診断 receipt の蓄積より前の形で保存された試行の状態を、再生で読み取れるようにする
 
 - Issue: [#275](https://github.com/rectaris/temp_project/issues/275)
-- プルリクエスト: 作成後に追記する
+- プルリクエスト: [#280](https://github.com/rectaris/temp_project/pull/280)
 - 完了日: 2026-12-31
 - 結果: 実装が完了（プルリクエストのマージ待ち）
 - 記録の種別: 通常
