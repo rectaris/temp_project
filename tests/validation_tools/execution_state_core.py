@@ -5581,6 +5581,67 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(state["current_work"]["diagnosis_outcome"], "repair_required")
         self.assertFalse(state["current_work"]["diagnosis_hold"])
 
+    def test_trial_fold_diagnosis_basis_binding(self):
+        # A diagnosis recorded before the basis binding existed
+        # carries no basis field and folds exactly as it did when it
+        # was recorded: the retained history replays unchanged.
+        legacy = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(legacy, "initial", "attempt-1")
+        legacy_failing = self.fold(
+            legacy, "validation_handoff_recorded",
+            self.content_failure_handoff(legacy), "legacy-handoff-content-failure")
+        self.fold(legacy, "failure_diagnosis",
+                  {"handoff_digest": legacy_failing["event_digest"],
+                   "receipt_digest": digest("legacy-diagnosis-receipt"),
+                   "reproduction_digest": digest("reproduction"),
+                   "diagnosis_result": "confirmed",
+                   "classification": "repair_required",
+                   "invariant_affected": True}, "legacy-diagnosis-confirmed")
+        self.assertFalse(legacy["current_work"]["diagnosis_hold"])
+        # A diagnosis whose evidence carries a basis digest verifies
+        # it against the basis the folded work records: the recorded
+        # parent review's receipt for the first diagnosis, and the
+        # recorded diagnosis's receipt for the next one.
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        self.fold(state, "parent_review",
+                  {"receipt_digest": digest("receipt"), "manifest_digest": digest("manifest"),
+                   "finding_severities": []}, "review")
+        failing = self.fold(state, "validation_handoff_recorded",
+                            self.content_failure_handoff(state), "handoff-content-failure")
+
+        def diagnosis(receipt, basis, result="inconclusive",
+                      classification="none", invariant=False):
+            return {"handoff_digest": failing["event_digest"],
+                    "receipt_digest": digest(receipt),
+                    "basis_receipt_digest": basis,
+                    "reproduction_digest": digest("reproduction-" + receipt),
+                    "diagnosis_result": result, "classification": classification,
+                    "invariant_affected": invariant}
+
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      diagnosis("diagnosis-receipt-1", digest("other-receipt")),
+                      "diagnosis-wrong-basis")
+        self.fold(state, "failure_diagnosis",
+                  diagnosis("diagnosis-receipt-1", digest("receipt")),
+                  "diagnosis-first")
+        self.assertTrue(state["current_work"]["diagnosis_hold"])
+        # The basis has moved to the first diagnosis's receipt: the
+        # parent review's receipt no longer binds a diagnosis.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "failure_diagnosis",
+                      diagnosis("diagnosis-receipt-2", digest("receipt")),
+                      "diagnosis-stale-basis")
+        self.fold(state, "failure_diagnosis",
+                  diagnosis("diagnosis-receipt-2", digest("diagnosis-receipt-1"),
+                            "confirmed", "repair_required", True),
+                  "diagnosis-second")
+        self.assertFalse(state["current_work"]["diagnosis_hold"])
+        self.assertEqual(state["current_work"]["diagnosis_outcome"], "repair_required")
+
     def test_trial_fold_content_failure_replan_classification_stops_trial(self):
         state = self.make_trial_state()
         self.basis = ""
@@ -5916,16 +5977,24 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         return str(path)
 
     def trial_review_artifacts(self, run_id, approval_id, attempt_id, candidate_digest,
-                               findings=None, session="trial-review-session", label=None):
+                               findings=None, session="trial-review-session", label=None,
+                               diagnosis=None):
         """Build the actual review receipt and resource manifest a
         trial parent review is recorded from, mirroring the schema 8
         review fixtures: the manifest binds the reviewer session, the
-        packet start and the transcript carrying the verdict."""
+        packet start and the transcript carrying the verdict. With
+        diagnosis=(failed_handoff_digest, basis_receipt_digest), the
+        packet instead carries the diagnosis binding a diagnosis
+        review's packet carries, as preparation builds it."""
         helper = PlanExecutionStateTest()
         helper.repo = self.repo
         packet = {"run_id": run_id, "approval_id": approval_id, "attempt_id": attempt_id,
                   "candidate_diff_digest": candidate_digest,
                   "reviewer_session_digest": digest(session)}
+        if diagnosis is not None:
+            packet.update({"purpose": "diagnosis",
+                           "failed_handoff_digest": diagnosis[0],
+                           "basis_receipt_digest": diagnosis[1]})
         packet_digest = canonical_digest(packet)
         manifest = helper.resource_manifest(
             label or run_id, session=session, review_packet_digest=packet_digest,
@@ -8213,6 +8282,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertTrue(stored["current_work"]["diagnosis_hold"])
         diagnosis = {"handoff_digest": stored["current_work"]["validation_handoff"]["event_digest"],
                      "receipt_digest": digest("declared-diagnosis"),
+                     "basis_receipt_digest": review_evidence["receipt_digest"],
                      "reproduction_digest": digest("reproduction"),
                      "diagnosis_result": "confirmed", "classification": "repair_required",
                      "invariant_affected": True}
@@ -8233,7 +8303,8 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         # reproduce is refused as well.
         diag_receipt, diag_manifest, diag_evidence = self.trial_review_artifacts(
             "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest,
-            session="trial-diagnosis-session", label="trial-run-1-diagnosis")
+            session="trial-diagnosis-session", label="trial-run-1-diagnosis",
+            diagnosis=(diagnosis["handoff_digest"], review_evidence["receipt_digest"]))
         forged = record_event("failure_diagnosis", diagnosis,
                               "--review-receipt", diag_receipt,
                               "--review-resource-manifest", diag_manifest, check=False)
@@ -8248,6 +8319,106 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         stored = json.loads(Path(state_path).read_text())
         self.assertFalse(stored["current_work"]["diagnosis_hold"])
         self.assertEqual(stored["current_work"]["diagnosis_outcome"], "repair_required")
+
+    def test_trial_diagnosis_through_cli_refuses_pre_validation_review_receipt(self):
+        # An ordinary review collected before validation — its
+        # receipt and manifest are genuine, but its packet binds only
+        # the plain review purpose — cannot record a diagnosis after
+        # the content failure, even though the receipt was never
+        # recorded as a parent review. Only a receipt whose packet
+        # binds the diagnosis purpose, the failed handoff and the
+        # basis receipt releases the hold.
+        fixture = self.start_cli_trial()
+        state_path, head = fixture["state_path"], fixture["head"]
+        candidate_digest = digest("diff-attempt-1")
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        self.record_cli_event(state_path, "delegated_worker_finished",
+                              {"attempt_id": "attempt-1",
+                               "completion_digest": digest("completion")}, "event-3")
+        self.record_cli_event(state_path, "candidate_received",
+                              {"attempt_id": "attempt-1",
+                               "paths": ["product/example.py"],
+                               "diff_digest": candidate_digest,
+                               "result_state_digest": digest("result")}, "event-4")
+        # Collected before validation, for the ordinary review
+        # purpose, and never recorded as a parent review.
+        plain_receipt, plain_manifest, plain_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest,
+            session="trial-pre-validation-session", label="trial-run-1-pre-validation")
+        handoff_evidence = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                            "diff_digest": candidate_digest, "base_head": head,
+                            "preflight_passed": True,
+                            "commands": [{"command": "focused-check", "exit_code": 0,
+                                          "output_digest": digest("focused-check")},
+                                         {"command": "authoritative-check", "exit_code": 1,
+                                          "output_digest": digest("authoritative-check")}],
+                            "failure_classification": "content",
+                            "attestation_digest": digest("attestation")}
+        attestation_path = self.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", handoff_evidence)
+        self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                 "--event-id", "event-5", "--event-type", "validation_handoff_recorded",
+                 "--evidence-file", self.evidence_file("evidence-5", handoff_evidence),
+                 "--handoff-attestation", attestation_path)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertTrue(stored["current_work"]["diagnosis_hold"])
+        handoff_digest = stored["current_work"]["validation_handoff"]["event_digest"]
+        diagnosis = {"handoff_digest": handoff_digest,
+                     "receipt_digest": plain_evidence["receipt_digest"],
+                     "basis_receipt_digest": "",
+                     "reproduction_digest": digest("reproduction"),
+                     "diagnosis_result": "confirmed", "classification": "repair_required",
+                     "invariant_affected": True}
+        refused = self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                           "--event-id", "event-6", "--event-type", "failure_diagnosis",
+                           "--evidence-file", self.evidence_file("evidence-6", diagnosis),
+                           "--review-receipt", plain_receipt,
+                           "--review-resource-manifest", plain_manifest, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertTrue(stored["current_work"]["diagnosis_hold"])
+        self.assertIsNone(stored["current_work"]["diagnosis"])
+        # A diagnosis-bound packet naming a different basis is
+        # refused as well: the binding must be the one the folded
+        # state records (here the empty basis, because no review or
+        # diagnosis is recorded yet).
+        wrong_receipt, wrong_manifest, wrong_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest,
+            session="trial-wrong-basis-session", label="trial-run-1-wrong-basis",
+            diagnosis=(handoff_digest, digest("not-the-basis")))
+        refused = self.cli(
+            "trial-record", state_path, "--run-id", "trial-run-1",
+            "--event-id", "event-7", "--event-type", "failure_diagnosis",
+            "--evidence-file", self.evidence_file(
+                "evidence-7", dict(diagnosis,
+                                   receipt_digest=wrong_evidence["receipt_digest"],
+                                   basis_receipt_digest=digest("not-the-basis"))),
+            "--review-receipt", wrong_receipt,
+            "--review-resource-manifest", wrong_manifest, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        # The diagnosis-bound receipt for this exact failure records
+        # the diagnosis and releases the hold, and the recorded
+        # evidence carries the basis digest the packet bound.
+        diag_receipt, diag_manifest, diag_evidence = self.trial_review_artifacts(
+            "trial-run-1", "trial-approval-1", "attempt-1", candidate_digest,
+            session="trial-diagnosis-session", label="trial-run-1-diagnosis",
+            diagnosis=(handoff_digest, ""))
+        self.cli("trial-record", state_path, "--run-id", "trial-run-1",
+                 "--event-id", "event-8", "--event-type", "failure_diagnosis",
+                 "--evidence-file", self.evidence_file(
+                     "evidence-8", dict(diagnosis,
+                                        receipt_digest=diag_evidence["receipt_digest"])),
+                 "--review-receipt", diag_receipt,
+                 "--review-resource-manifest", diag_manifest)
+        stored = json.loads(Path(state_path).read_text())
+        self.assertFalse(stored["current_work"]["diagnosis_hold"])
+        self.assertEqual(stored["current_work"]["diagnosis_outcome"], "repair_required")
+        self.assertEqual(
+            "", stored["current_work"]["diagnosis"]["evidence"]["basis_receipt_digest"])
 
     def test_trial_acceptance_refuses_rename_from_outside_candidate_paths(self):
         self.install_control()

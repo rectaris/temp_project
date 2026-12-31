@@ -1647,6 +1647,16 @@ for line in sys.stdin:
         self.assertIn("Failure classification: content", result.stdout)
         packet = json.loads(result.stdout.splitlines()[-1])
         self.assertEqual(session_digest, packet["reviewer_session_digest"])
+        # The diagnosis packet itself binds the diagnosis purpose,
+        # the failed handoff and the basis receipt (the recorded
+        # parent review's receipt here), so the packet digest the
+        # receipt and the manifest observation carry covers the
+        # binding.
+        self.assertEqual("diagnosis", packet["purpose"])
+        self.assertEqual(handoff_digest, packet["failed_handoff_digest"])
+        self.assertEqual(
+            stored["current_work"]["review"]["evidence"]["receipt_digest"],
+            packet["basis_receipt_digest"])
         # The parent review purpose stays refused while the hold is
         # latched, and a diagnosis is refused before any hold exists.
         refused = self.prepare_trial(trial, state_path, worktree, session_digest)
@@ -1688,15 +1698,25 @@ for line in sys.stdin:
         receipt = json.loads((destination / "receipt.json").read_text())
         self.assertEqual(1, receipt["schema_version"])
         self.assertEqual(self.execution.digest(session), receipt["reviewer_session_digest"])
+        # The collected receipt's packet carries the diagnosis
+        # binding the dispatch record saved.
+        self.assertEqual("diagnosis", receipt["purpose"])
+        self.assertEqual(process["trial"]["diagnosis"]["failed_handoff_digest"],
+                         receipt["failed_handoff_digest"])
+        self.assertEqual(process["trial"]["diagnosis"]["basis_receipt_digest"],
+                         receipt["basis_receipt_digest"])
         evidence = json.loads((destination / "trial-diagnosis-evidence.json").read_text())
         # The diagnosis evidence file carries only the event fields
         # collection can fill: the failure_diagnosis event evidence is
         # exact-shaped, so the manifest digest and the finding
         # severities collection confirmed travel in a separate
         # collection file that is never recorded as event evidence.
-        self.assertEqual({"handoff_digest", "receipt_digest"}, set(evidence))
+        self.assertEqual({"handoff_digest", "receipt_digest", "basis_receipt_digest"},
+                         set(evidence))
         self.assertEqual(process["trial"]["diagnosis"]["failed_handoff_digest"],
                          evidence["handoff_digest"])
+        self.assertEqual(process["trial"]["diagnosis"]["basis_receipt_digest"],
+                         evidence["basis_receipt_digest"])
         self.assertEqual(self.execution.canonical_digest(receipt), evidence["receipt_digest"])
         collection = json.loads((destination / "trial-diagnosis-collection.json").read_text())
         self.assertEqual({"manifest_digest", "finding_severities"}, set(collection))
