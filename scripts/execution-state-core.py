@@ -9523,8 +9523,15 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
     layer 1 alone, binds the operator's cross-check evidence, repairs
     the state folder permissions, restores and verifies the candidate
     worktree, and only then fixes the execution's confirmed position
-    into the record. Re-running it after completion reports the
-    completed migration; a prepared migration resumes.
+    into the record. When the trial holds a received candidate, naming
+    the candidate worktree and verifying the candidate are conditions
+    of completion: omitting the worktree stops the migration at the
+    prepared stage instead of completing it unverified. Re-running it
+    after completion reports the completed migration, except that a
+    migration completed without a verified candidate — possible only
+    under the earlier form — is not reported as completed until the
+    worktree is named and the candidate verifies, which the re-run
+    then records; a prepared migration resumes.
     """
     root = repository_root()
     path = necessity_private_destination(
@@ -9639,6 +9646,27 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
             existing = record["executions"].get(args.run_id)
             if existing is not None:
                 if migration is not None and migration["stage"] == "completed":
+                    if state["current_work"]["candidate"] is not None \
+                            and migration["candidate"] is None:
+                        # A migration completed under the earlier form
+                        # could leave a received candidate unverified:
+                        # its record names no verified candidate even
+                        # though the trial holds one. Reporting it as
+                        # completed would keep the candidate beyond
+                        # verification forever, so the re-run must
+                        # restore and verify it now and record the
+                        # result before the completed report is made.
+                        if not args.candidate_worktree:
+                            raise StateError(
+                                "the completed migration did not verify "
+                                "the trial's received candidate; re-run "
+                                "with --candidate-worktree so the candidate "
+                                "is restored and verified")
+                        migration["candidate"] = migrate_restore_candidate(
+                            root, state, Path(args.candidate_worktree),
+                            Path(args.candidate_diff)
+                            if args.candidate_diff else None)
+                        control_write_record(record_file, record)
                     control_write_pointer(root, identity)
                     print(json.dumps({
                         "schema_version": 1,
@@ -9809,10 +9837,21 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 "uid": after.st_uid, "device": after.st_dev,
                 "inode": after.st_ino,
             })
+        if state["current_work"]["candidate"] is not None \
+                and not args.candidate_worktree:
+            raise StateError(
+                "migration requires --candidate-worktree when the trial "
+                "holds a received candidate; the candidate must be "
+                "restored and verified before the migration can complete")
         if args.candidate_worktree:
             migration["candidate"] = migrate_restore_candidate(
                 root, state, Path(args.candidate_worktree),
                 Path(args.candidate_diff) if args.candidate_diff else None)
+        if state["current_work"]["candidate"] is not None \
+                and migration["candidate"] is None:
+            raise StateError(
+                "migration cannot complete while the trial's received "
+                "candidate is unverified")
         replayed, _evidence = trial_read_state(path, stored)
         if replayed != state:
             raise StateError("trial state changed during migration")
