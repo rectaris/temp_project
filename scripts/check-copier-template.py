@@ -48,6 +48,80 @@ def read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+# Distribution freeze (owner decision, 2027-01-01; Issue #288): the
+# delegated-write trial mechanism is developed on the root side only and is
+# no longer part of the normal distribution. The template copies below stay
+# byte-identical to their v1.12.0 content (tag v1.12.0, commit
+# e946cd027e89e76db74b112e58ccd0b9c5de2c12) until the
+# return-to-distribution conditions in AGENTS.md are met. Each entry maps a template path to the SHA-256 of its
+# frozen bytes and its Git file mode (100644 or 100755). The digests are
+# never auto-updated by an ordinary change; updating one is the recorded
+# freeze-baseline update procedure in AGENTS.md.
+FROZEN_DISTRIBUTION_FILES = {
+    "template/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md": (
+        "f427998e8528c8cfaa1ac79dea876d7e08313e12916c4453bd51024a42127f04",
+        0o100644,
+    ),
+    "template/.project-agent-workflow/docs/agent/SPEC_WORK_LOG.md": (
+        "2cd2f0a59528680f43d028d35207fb0fede59953c8670806c8ffb4baf5ac4f16",
+        0o100644,
+    ),
+    "template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py": (
+        "19677797505ddeea8c74abe308cc27c52d77c091e830265121f991e92393cfd6",
+        0o100755,
+    ),
+    "template/.project-agent-workflow/scripts/execution-state-core.py": (
+        "07966ddabc85fb1551b0e08e87bdcd0080d5b03eb56d6670ad9804b2dab4ea5b",
+        0o100755,
+    ),
+    "template/.project-agent-workflow/scripts/manage-task-worktrees.py": (
+        "9e1d36fa38b15b3bcbbfed29c16f5738a5edc5bd676d4ebb19ef2a9c8fd2e106",
+        0o100755,
+    ),
+    "template/.project-agent-workflow/scripts/native_review_execution.py": (
+        "763e2e50237d3c11f296c9f7e4cfa66b8443a6a1853963193b19f1aafd071bf8",
+        0o100644,
+    ),
+    "template/.project-agent-workflow/scripts/native_review_inputs.py": (
+        "dc68e0027c8abe7afaa53cf85d72427929aaf3e8705acbe66a815c94e77205a8",
+        0o100644,
+    ),
+    "template/.project-agent-workflow/scripts/parent_authority.py": (
+        "9eb45dcc40c802fc4298f458227ab9f3dbab740b13ba9aabff064e2395bd3d72",
+        0o100644,
+    ),
+    "template/.project-agent-workflow/scripts/pr_review_repair.py": (
+        "ff85f7c5f3dd2f7c6953fb6892b6195b632e3e3b80242506f3bf0029de412e78",
+        0o100644,
+    ),
+    "template/docs/agent/delegation-policy.json.jinja": (
+        "85c83310a172cc65495ad4533036e95c3c1b47a66d6eb51ecae46323b72f4e5a",
+        0o100644,
+    ),
+}
+
+
+def require_frozen_distribution_files() -> None:
+    """Pin the decoupled template files to their v1.12.0 bytes and Git mode.
+
+    This replaces the root/template byte-equality checks for these paths:
+    the root copies keep evolving with the trial mechanism, while the
+    distributed copies must not change until the freeze baseline is updated
+    through the procedure recorded in AGENTS.md.
+    """
+    for relative, (digest, git_mode) in FROZEN_DISTRIBUTION_FILES.items():
+        path = ROOT / relative
+        if path.is_symlink() or not path.is_file():
+            fail(f"frozen distribution file missing or replaced by a link: {relative}")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            fail(f"frozen distribution file content differs from the v1.12.0 baseline: {relative}")
+        # Git records only the owner executable bit (100755 versus 100644);
+        # group and other bits follow the checkout environment's umask and
+        # are not part of the frozen baseline.
+        if bool(path.stat().st_mode & 0o100) != bool(git_mode & 0o100):
+            fail(f"frozen distribution file executable role differs from the v1.12.0 baseline: {relative}")
+
+
 def _require_shared_contract_origin(module: object, source: Path) -> None:
     filename = getattr(module, "__file__", None)
     origin = getattr(getattr(module, "__spec__", None), "origin", None)
@@ -723,11 +797,16 @@ def require_parent_authority_alignment() -> None:
             fail(f"parent authority output must be inventoried exactly once: {name}")
         root_file = ROOT / root_path
         template_file = ROOT / template_path
-        if root_file.read_bytes() != template_file.read_bytes():
-            fail(f"root and generated parent authority bytes differ: {name}")
+        # The template copy of parent_authority.py is pinned to the v1.12.0
+        # distribution baseline by require_frozen_distribution_files
+        # (Issue #288), so byte and mode equality with the root copy is not
+        # required for that one module.
         root_mode = root_file.stat().st_mode & 0o777
-        if root_mode != (template_file.stat().st_mode & 0o777):
-            fail(f"root and generated parent authority modes differ: {name}")
+        if name != "parent_authority.py":
+            if root_file.read_bytes() != template_file.read_bytes():
+                fail(f"root and generated parent authority bytes differ: {name}")
+            if root_mode != (template_file.stat().st_mode & 0o777):
+                fail(f"root and generated parent authority modes differ: {name}")
         if bool(root_mode & 0o111) != (name == "parent-authority.py"):
             fail(f"parent authority executable role differs: {name}")
 
@@ -1467,11 +1546,11 @@ def require_parent_worktree_alignment() -> None:
     if root_boundary != template_boundary:
         fail("root and generated task-worktree security boundaries differ")
     root_cli = ROOT / "scripts/manage-task-worktrees.py"
-    template_cli = ROOT / "template/.project-agent-workflow/scripts/manage-task-worktrees.py"
-    if root_cli.read_bytes() != template_cli.read_bytes():
-        fail("root and generated parent-worktree CLIs differ")
-    if (root_cli.stat().st_mode & 0o777) != (template_cli.stat().st_mode & 0o777):
-        fail("root and generated parent-worktree CLI modes differ")
+    # The template copy of the parent-worktree CLI is pinned to the v1.12.0
+    # distribution baseline by require_frozen_distribution_files
+    # (Issue #288), so byte and mode equality with the root CLI is not
+    # required; the frozen check covers the distributed copy's bytes and
+    # executable role.
     if root_cli.stat().st_mode & 0o111 == 0:
         fail("parent-worktree CLIs must be executable")
     root_guard = ROOT / "scripts/project_workflow/worktree_guard.py"
@@ -1558,14 +1637,15 @@ def require_worktree_gate_alignment() -> None:
             fail(f"Stop adapter missing task-worktree marker: {marker}")
 
     # The two pre-tool copies differ only in how each locates its script
-    # directory, so compare everything after that bootstrap.
+    # directory. The generated copy is pinned to the v1.12.0 distribution
+    # baseline by require_frozen_distribution_files (Issue #288), so the
+    # after-bootstrap comparison no longer applies to it; both copies must
+    # still share the security-rule import.
     root_gate = read(".project-agent-workflow/hooks/pre_tool_hardening_gate.py")
     generated_gate = read("template/.project-agent-workflow/hooks/pre_tool_hardening_gate.py")
     anchor = "import security_rules"
     if anchor not in root_gate or anchor not in generated_gate:
         fail("pre-tool gates must share the security-rule import")
-    if root_gate.split(anchor, 1)[1] != generated_gate.split(anchor, 1)[1]:
-        fail("root and generated pre-tool gates differ after their bootstrap")
     for marker in ("WRITE_COMMANDS", "def worktree_refusal", "def guard_module"):
         if marker not in root_gate:
             fail(f"pre-tool gate missing task-worktree marker: {marker}")
@@ -1771,9 +1851,9 @@ def require_plan_admission_alignment() -> None:
         if marker not in ledger:
             fail(f"plan execution ledger must derive its budget from the review limit: {marker}")
     # These finite constants verify historical schemas, not prospective ceilings.
-    prospective_core = read("template/.project-agent-workflow/scripts/execution-state-core.py")
-    if ledger != prospective_core:
-        fail("execution state core root/template scripts differ")
+    # The template copy of the execution-state core is no longer required to
+    # match the root copy: it is pinned to the v1.12.0 distribution baseline
+    # by require_frozen_distribution_files (Issue #288).
     for marker in ("NECESSITY_SCHEMA_VERSION = 8", "def necessity_dispatch", "def necessity_read_state",
                    "def necessity_current_work", "def necessity_require_completion",
                    "TRIAL_SCHEMA_VERSION = 9", "def trial_init", "def trial_fold",
@@ -1784,14 +1864,19 @@ def require_plan_admission_alignment() -> None:
     if seed_path not in SOURCE_REQUIRED or "docs/agent/delegation-policy.json" not in GENERATED_REQUIRED:
         fail("project-owned execution policy seed must be inventoried")
     seed = json.loads(read(seed_path))
-    actual = json.loads(read("docs/agent/delegation-policy.json"))
-    for key in ("schema_version", "policy_version", "repeat_policy", "execution_mode", "safety"):
-        if seed[key] != actual[key]:
-            fail(f"root/generated execution policy semantics differ: {key}")
-    if ("write_delegation" in seed) != ("write_delegation" in actual):
-        fail("root/generated execution policy delegated-write permission presence differs")
-    if "write_delegation" in seed and seed["write_delegation"] != actual["write_delegation"]:
-        fail("root/generated execution policy delegated-write permission differs")
+    # The distributed policy seed stays at the frozen v1.12.0 semantics while
+    # the root policy keeps evolving with the trial mechanism (Issue #288).
+    # The seed bytes are pinned by require_frozen_distribution_files; these
+    # semantic assertions keep the conditions a future freeze review must
+    # preserve readable in one place.
+    if seed["schema_version"] != 1:
+        fail("frozen generated execution policy seed must keep schema_version 1")
+    if seed["policy_version"] != "necessity-1":
+        fail("frozen generated execution policy seed must keep policy_version necessity-1")
+    if seed["execution_mode"] != "parent_direct":
+        fail("frozen generated execution policy seed must keep execution_mode parent_direct")
+    if "write_delegation" in seed:
+        fail("frozen generated execution policy seed must not carry delegated-write permission")
     if (seed["owner_instruction"] is not None or seed["owner_source"] is not None
             or seed["controller_adoption_commit"] is not None or seed["historical_references"] != []):
         fail("generated execution policy must carry no foreign owner authorization or history")
@@ -3213,9 +3298,10 @@ def require_native_review_inputs() -> None:
                 fail(f"native review source inventory missing/duplicated: {relative}")
         if GENERATED_REQUIRED.count(".project-agent-workflow/scripts/" + filename) != 1:
             fail(f"native review generated inventory missing/duplicated: {filename}")
-        root, template = ROOT / root_path, ROOT / template_path
-        if root.read_bytes() != template.read_bytes() or (root.stat().st_mode & 0o111) != (template.stat().st_mode & 0o111):
-            fail(f"native review root/template bytes or executable mode differ: {filename}")
+        # The template copies of these modules are pinned to the v1.12.0
+        # distribution baseline by require_frozen_distribution_files
+        # (Issue #288), so byte and mode equality with the root copies is
+        # not required; the inventory requirements below still apply.
         for relative in (root_path, template_path):
             if inventory.count(relative) != 1:
                 fail(f"current Copier update fixture lacks a unique native review module: {relative}")
@@ -3283,10 +3369,14 @@ def require_pr_review_intake_alignment() -> None:
         if GENERATED_REQUIRED.count(generated) != 1:
             fail(f"PR review intake generated inventory missing/duplicated: {generated}")
         root_file, template_file = ROOT / source, ROOT / counterpart
-        if root_file.read_bytes() != template_file.read_bytes():
-            fail(f"PR review intake root/template bytes differ: {source}")
-        if stat.S_IMODE(root_file.stat().st_mode) != stat.S_IMODE(template_file.stat().st_mode):
-            fail(f"PR review intake root/template modes differ: {source}")
+        # The template copy of pr_review_repair.py is pinned to the v1.12.0
+        # distribution baseline by require_frozen_distribution_files
+        # (Issue #288), so byte and mode equality is not required for it.
+        if source != "scripts/project_workflow/pr_review_repair.py":
+            if root_file.read_bytes() != template_file.read_bytes():
+                fail(f"PR review intake root/template bytes differ: {source}")
+            if stat.S_IMODE(root_file.stat().st_mode) != stat.S_IMODE(template_file.stat().st_mode):
+                fail(f"PR review intake root/template modes differ: {source}")
 
 
 
@@ -3362,6 +3452,7 @@ def main() -> int:
     require_referent_first_alignment()
     require_opencode_go_transport_alignment()
     require_worker_backend_alignment()
+    require_frozen_distribution_files()
     require_parent_authority_alignment()
     require_typesafe_root_only()
     require_harness_evaluation_alignment()
