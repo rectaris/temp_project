@@ -7798,6 +7798,67 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(entry["event_count"], 2)
         self.assertIsNone(entry["pending_operation"])
 
+    def test_trial_landed_recovery_refuses_different_content(self):
+        # An append that landed in the journal but was never confirmed
+        # in the control record is resolved only by a retry carrying
+        # the pending operation's own content. A retry with different
+        # evidence, or with a different target digest, is refused
+        # without confirming the recovery: the pending marker stays
+        # and the confirmed position does not advance, so the journal
+        # keeps the content it actually carries. Only the identical
+        # retry completes the recovery.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+        event = STATE_MODULE.trial_new_event(
+            state, SimpleNamespace(event_id="event-2", elapsed_seconds=0.0),
+            "delegated_attempt_started", "", {"attempt_id": "attempt-1"})
+        preview = json.loads(json.dumps(state))
+        STATE_MODULE.trial_fold(preview, event)
+        with chdir(self.repo):
+            record_path, record = STATE_MODULE.control_read_record(self.repo)
+            payload_digest = STATE_MODULE.control_write_pending_payload(
+                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+            record["executions"]["trial-run-1"]["pending_operation"] = {
+                "operation_id": "event-2", "kind": "delegated_attempt_started",
+                "from_event_count": 1, "expected_event_count": 2,
+                "expected_event_chain_digest": preview["event_chain_digest"],
+                "payload_digest": payload_digest}
+            STATE_MODULE.control_write_record(record_path, record)
+            STATE_MODULE.trial_append(Path(state_path), state, event,
+                                      root=self.repo)
+        refused = self.record_cli_event(
+            state_path, "delegated_attempt_started",
+            {"attempt_id": "attempt-2"}, "event-2", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("different content", refused.stderr)
+        entry = self.read_control_entry()
+        self.assertIsNotNone(entry["pending_operation"])
+        self.assertEqual(entry["event_count"], 1)
+        refused = self.cli("trial-record", state_path,
+                           "--run-id", "trial-run-1",
+                           "--event-id", "event-2",
+                           "--event-type", "delegated_attempt_started",
+                           "--evidence-file", self.evidence_file(
+                               "event-2-target", {"attempt_id": "attempt-1"}),
+                           "--target-digest", digest("other"), check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("different content", refused.stderr)
+        entry = self.read_control_entry()
+        self.assertIsNotNone(entry["pending_operation"])
+        self.assertEqual(entry["event_count"], 1)
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        entry = self.read_control_entry()
+        self.assertEqual(entry["event_count"], 2)
+        self.assertIsNone(entry["pending_operation"])
+
     def test_prepared_migration_refuses_normal_operations(self):
         # A migration that fails after writing its control record
         # leaves the record at the prepared stage, before the legacy
