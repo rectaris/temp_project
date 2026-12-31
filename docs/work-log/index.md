@@ -66,3 +66,4 @@
 | [#266](https://github.com/rectaris/temp_project/issues/266) | [266-upstream-diagnosis-evidence.md](2026-12/266-upstream-diagnosis-evidence.md) | [#269](https://github.com/rectaris/temp_project/pull/269) | 2026-12-28 | 実装が完了（プルリクエストのマージ待ち） |
 | [#268](https://github.com/rectaris/temp_project/issues/268) | [268-upstream-diagnosis-receipt-reuse.md](2026-12/268-upstream-diagnosis-receipt-reuse.md) | [#270](https://github.com/rectaris/temp_project/pull/270) | 2026-12-28 | 実装が完了（プルリクエストのマージ待ち） |
 | [#271](https://github.com/rectaris/temp_project/issues/271) | [271-release-trial-import-step.md](2026-12/271-release-trial-import-step.md) | [#272](https://github.com/rectaris/temp_project/pull/272) | 2026-12-28 | 実装が完了（プルリクエストのマージ待ち） |
+| [#275](https://github.com/rectaris/temp_project/issues/275) | [275-upstream-diagnosis-replay-compat.md](2026-12/275-upstream-diagnosis-replay-compat.md) | 作成後に追記する | 2026-12-31 | 実装が完了（プルリクエストのマージ待ち） |
