@@ -7652,6 +7652,52 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(record["migrations"][0]["confirmed"]["event_count"], 3)
         self.assertEqual(self.read_control_entry()["event_count"], 4)
 
+    def test_completed_migration_rerun_accepts_position_ahead_of_published_state(self):
+        # An append that reached the journal before its publication
+        # was interrupted leaves the journal ahead of the published
+        # state file. The migration replays the journal, so the
+        # position it confirms on completion can sit ahead of the
+        # published event count. A re-run judges the completed
+        # migration at that confirmed position: the position is
+        # inside the journal that was actually replayed, so the
+        # re-run must report the migration as completed instead of
+        # refusing the position as outside the journal.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        published_after_first = Path(state_path).read_bytes()
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        # Recreate the interruption residue: the second event is in
+        # the journal, but its publication never landed, so the
+        # published state still shows the first position.
+        Path(state_path).write_bytes(published_after_first)
+        self.remove_control_record()
+        cross_check = self.evidence_file("migration-cross-check", {
+            "clones_examined": 1, "duplicate_reservation_found": False,
+            "unexamined": [], "github_state_checked": True,
+            "review_residue_checked": True,
+            "notes": "validation fixture cross-check"})
+        arguments = ["execution-control-migrate", state_path,
+                     "--run-id", "trial-run-1",
+                     "--execution-policy", "docs/agent/delegation-policy.json",
+                     "--execution-policy-commit", fixture["head"],
+                     "--controller-commit", fixture["control"],
+                     "--repository-id", str(self.repository_id),
+                     "--repository-full-name", "fixture/trial-repo",
+                     "--repository-host", "example.invalid",
+                     "--basis", "validation fixture migration",
+                     "--cross-check-file", cross_check]
+        migrated = self.cli(*arguments)
+        self.assertIn('"stage":"completed"', migrated.stdout)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertEqual(record["migrations"][0]["confirmed"]["event_count"], 2)
+        repeated = self.cli(*arguments)
+        self.assertIn('"already_migrated":true', repeated.stdout)
+
     def build_two_trial_history(self, stray_unclosed=False):
         """One closed (rejected) trial and one active trial, both
         created while a control record existed, with the record then

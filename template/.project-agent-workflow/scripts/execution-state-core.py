@@ -8267,11 +8267,17 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
                         | {"store_id": state["journal"]["store_id"]})):
                 raise StateError("trial journal genesis differs from its bound execution")
             published = stored["journal"]["event_count"]
+            # The snapshot position is bounded by the journal this
+            # read actually replays, not by the published count: an
+            # append interrupted before publication leaves the
+            # journal ahead of the published state, and a confirmed
+            # position may sit in that ahead part. Reachability
+            # during the replay below is what refuses a position
+            # outside the journal.
             if snapshot_event_count is not None and (
                     not isinstance(snapshot_event_count, int)
                     or isinstance(snapshot_event_count, bool)
-                    or snapshot_event_count < 0
-                    or snapshot_event_count > published):
+                    or snapshot_event_count < 0):
                 raise StateError("trial journal snapshot position is outside the journal")
             snapshot = json.loads(json.dumps(state)) if snapshot_event_count == 0 else None
             prefix = json.loads(json.dumps(state)) if published == 0 else None
