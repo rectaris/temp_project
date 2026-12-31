@@ -7685,6 +7685,212 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                               {"attempt_id": "attempt-1"}, "event-2")
         self.assertEqual(self.read_control_entry()["event_count"], 2)
 
+    def test_migration_requires_candidate_worktree_for_received_candidate(self):
+        # A trial holding a received candidate must not migrate to
+        # completion unverified: omitting --candidate-worktree stops
+        # the migration at the prepared stage even though the
+        # candidate worktree still exists, naming the worktree then
+        # completes it with the verification recorded, and a later
+        # re-run needs no worktree because the record shows the
+        # candidate was verified. A completed record whose candidate
+        # was never verified — the shape the earlier form could leave
+        # — is not reported as completed on a re-run either: without
+        # the worktree it refuses, and with it the re-run verifies
+        # the candidate and records the result.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        head = fixture["head"]
+        worktree = self.base / "candidate-worktree"
+        subprocess.run(["git", "worktree", "add", "-q", str(worktree), head],
+                       cwd=self.repo, check=True)
+        (worktree / "product").mkdir()
+        (worktree / "product/example.py").write_text("VALUE = 2\n")
+        subprocess.run(["git", "add", "product/example.py"],
+                       cwd=worktree, check=True)
+        staged = subprocess.run(
+            ["git", "diff", "--cached", "--binary", "--full-index"],
+            cwd=worktree, check=True, capture_output=True).stdout
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        self.record_cli_event(state_path, "delegated_worker_finished",
+                              {"attempt_id": "attempt-1",
+                               "completion_digest": digest("completion")},
+                              "event-3")
+        self.record_cli_event(state_path, "candidate_received",
+                              {"attempt_id": "attempt-1",
+                               "paths": ["product/example.py"],
+                               "diff_digest": digest(staged),
+                               "result_state_digest": digest("result")},
+                              "event-4")
+        self.remove_control_record()
+        cross_check = self.evidence_file("migration-cross-check", {
+            "clones_examined": 1, "duplicate_reservation_found": False,
+            "unexamined": [], "github_state_checked": True,
+            "review_residue_checked": True,
+            "notes": "validation fixture cross-check"})
+        arguments = ["execution-control-migrate", state_path,
+                     "--run-id", "trial-run-1",
+                     "--execution-policy", "docs/agent/delegation-policy.json",
+                     "--execution-policy-commit", fixture["head"],
+                     "--controller-commit", fixture["control"],
+                     "--repository-id", str(self.repository_id),
+                     "--repository-full-name", "fixture/trial-repo",
+                     "--repository-host", "example.invalid",
+                     "--basis", "validation fixture migration",
+                     "--cross-check-file", cross_check]
+        refused = self.cli(*arguments, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("--candidate-worktree", refused.stderr)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertEqual(record["migrations"][0]["stage"], "prepared")
+        self.assertIsNone(record["migrations"][0]["candidate"])
+        self.assertNotIn("trial-run-1", record["executions"])
+        migrated = self.cli(*arguments, "--candidate-worktree", str(worktree))
+        self.assertIn('"stage":"completed"', migrated.stdout)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertEqual(record["migrations"][0]["candidate"]["diff_digest"],
+                         digest(staged))
+        self.assertFalse(record["migrations"][0]["candidate"]["restored"])
+        repeated = self.cli(*arguments)
+        self.assertIn('"already_migrated":true', repeated.stdout)
+
+        def unverified(record):
+            record["migrations"][0]["candidate"] = None
+        self.rewrite_control_record(unverified)
+        refused = self.cli(*arguments, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("did not verify", refused.stderr)
+        repaired = self.cli(*arguments, "--candidate-worktree", str(worktree))
+        self.assertIn('"already_migrated":true', repaired.stdout)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertEqual(record["migrations"][0]["candidate"]["diff_digest"],
+                         digest(staged))
+        repeated = self.cli(*arguments)
+        self.assertIn('"already_migrated":true', repeated.stdout)
+
+    def test_completed_migration_ignores_candidate_received_after_completion(self):
+        # A completed migration is judged at the position it
+        # confirmed. This trial had received no candidate at that
+        # position, so receiving one afterwards must not make the
+        # earlier migration look unverified: a re-run reports the
+        # completed migration without naming or recording the later
+        # candidate, with or without a candidate worktree argument.
+        # The later candidate remains for the trial's ordinary
+        # verification path.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        head = fixture["head"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        self.record_cli_event(state_path, "delegated_worker_finished",
+                              {"attempt_id": "attempt-1",
+                               "completion_digest": digest("completion")},
+                              "event-3")
+        self.remove_control_record()
+        cross_check = self.evidence_file("migration-cross-check", {
+            "clones_examined": 1, "duplicate_reservation_found": False,
+            "unexamined": [], "github_state_checked": True,
+            "review_residue_checked": True,
+            "notes": "validation fixture cross-check"})
+        arguments = ["execution-control-migrate", state_path,
+                     "--run-id", "trial-run-1",
+                     "--execution-policy", "docs/agent/delegation-policy.json",
+                     "--execution-policy-commit", fixture["head"],
+                     "--controller-commit", fixture["control"],
+                     "--repository-id", str(self.repository_id),
+                     "--repository-full-name", "fixture/trial-repo",
+                     "--repository-host", "example.invalid",
+                     "--basis", "validation fixture migration",
+                     "--cross-check-file", cross_check]
+        migrated = self.cli(*arguments)
+        self.assertIn('"stage":"completed"', migrated.stdout)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertIsNone(record["migrations"][0]["candidate"])
+        self.assertEqual(record["migrations"][0]["confirmed"]["event_count"], 3)
+
+        worktree = self.base / "candidate-worktree"
+        subprocess.run(["git", "worktree", "add", "-q", str(worktree), head],
+                       cwd=self.repo, check=True)
+        (worktree / "product").mkdir()
+        (worktree / "product/example.py").write_text("VALUE = 2\n")
+        subprocess.run(["git", "add", "product/example.py"],
+                       cwd=worktree, check=True)
+        staged = subprocess.run(
+            ["git", "diff", "--cached", "--binary", "--full-index"],
+            cwd=worktree, check=True, capture_output=True).stdout
+        self.record_cli_event(state_path, "candidate_received",
+                              {"attempt_id": "attempt-1",
+                               "paths": ["product/example.py"],
+                               "diff_digest": digest(staged),
+                               "result_state_digest": digest("result")},
+                              "event-4")
+        repeated = self.cli(*arguments)
+        self.assertIn('"already_migrated":true', repeated.stdout)
+        repeated_with_worktree = self.cli(
+            *arguments, "--candidate-worktree", str(worktree))
+        self.assertIn('"already_migrated":true', repeated_with_worktree.stdout)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertIsNone(record["migrations"][0]["candidate"])
+        self.assertEqual(record["migrations"][0]["confirmed"]["event_count"], 3)
+        self.assertEqual(self.read_control_entry()["event_count"], 4)
+
+    def test_completed_migration_rerun_accepts_position_ahead_of_published_state(self):
+        # An append that reached the journal before its publication
+        # was interrupted leaves the journal ahead of the published
+        # state file. The migration replays the journal, so the
+        # position it confirms on completion can sit ahead of the
+        # published event count. A re-run judges the completed
+        # migration at that confirmed position: the position is
+        # inside the journal that was actually replayed, so the
+        # re-run must report the migration as completed instead of
+        # refusing the position as outside the journal.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        published_after_first = Path(state_path).read_bytes()
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        # Recreate the interruption residue: the second event is in
+        # the journal, but its publication never landed, so the
+        # published state still shows the first position.
+        Path(state_path).write_bytes(published_after_first)
+        self.remove_control_record()
+        cross_check = self.evidence_file("migration-cross-check", {
+            "clones_examined": 1, "duplicate_reservation_found": False,
+            "unexamined": [], "github_state_checked": True,
+            "review_residue_checked": True,
+            "notes": "validation fixture cross-check"})
+        arguments = ["execution-control-migrate", state_path,
+                     "--run-id", "trial-run-1",
+                     "--execution-policy", "docs/agent/delegation-policy.json",
+                     "--execution-policy-commit", fixture["head"],
+                     "--controller-commit", fixture["control"],
+                     "--repository-id", str(self.repository_id),
+                     "--repository-full-name", "fixture/trial-repo",
+                     "--repository-host", "example.invalid",
+                     "--basis", "validation fixture migration",
+                     "--cross-check-file", cross_check]
+        migrated = self.cli(*arguments)
+        self.assertIn('"stage":"completed"', migrated.stdout)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertEqual(record["migrations"][0]["confirmed"]["event_count"], 2)
+        repeated = self.cli(*arguments)
+        self.assertIn('"already_migrated":true', repeated.stdout)
+
     def build_two_trial_history(self, stray_unclosed=False):
         """One closed (rejected) trial and one active trial, both
         created while a control record existed, with the record then

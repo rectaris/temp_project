@@ -8313,7 +8313,8 @@ def trial_publish(path: Path, state: dict[str, Any]) -> None:
 
 def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = None,
                      pending_event_id: str | None = None,
-                     published_may_be_missing: bool = False) -> tuple[dict[str, Any], str]:
+                     published_may_be_missing: bool = False,
+                     snapshot_event_count: int | None = None) -> tuple[dict[str, Any], str]:
     trial_projection(stored)
     journal_path = Path(stored["journal"]["path"])
     if (str(journal_path) != str(path.with_name(path.name + ".events.jsonl").absolute())
@@ -8341,6 +8342,19 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
                         | {"store_id": state["journal"]["store_id"]})):
                 raise StateError("trial journal genesis differs from its bound execution")
             published = stored["journal"]["event_count"]
+            # The snapshot position is bounded by the journal this
+            # read actually replays, not by the published count: an
+            # append interrupted before publication leaves the
+            # journal ahead of the published state, and a confirmed
+            # position may sit in that ahead part. Reachability
+            # during the replay below is what refuses a position
+            # outside the journal.
+            if snapshot_event_count is not None and (
+                    not isinstance(snapshot_event_count, int)
+                    or isinstance(snapshot_event_count, bool)
+                    or snapshot_event_count < 0):
+                raise StateError("trial journal snapshot position is outside the journal")
+            snapshot = json.loads(json.dumps(state)) if snapshot_event_count == 0 else None
             prefix = json.loads(json.dumps(state)) if published == 0 else None
             record_directory = journal_path.with_name(journal_path.name + ".records")
             reject_symlink_ancestors(record_directory, include_target=True)
@@ -8361,6 +8375,8 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
                     raise StateError("trial event identity was replayed or replaced")
                 record_keys.add(key)
                 trial_fold(state, event)
+                if state["journal"]["event_count"] == snapshot_event_count:
+                    snapshot = json.loads(json.dumps(state))
                 if state["journal"]["event_count"] == published:
                     prefix = json.loads(json.dumps(state))
             if not trial_prefix_matches_stored(prefix, stored):
@@ -8407,6 +8423,10 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
         raise StateError("trial projection changed while being read")
     if root is not None:
         control_confirm_trial_position(root, path, state, header_raw=first)
+    if snapshot_event_count is not None:
+        if snapshot is None:
+            raise StateError("trial journal snapshot position was not reached")
+        state = snapshot
     evidence_digest = canonical_digest({"genesis": state["genesis_digest"],
                                       "leaf": state["event_chain_digest"]})
     return state, evidence_digest
@@ -9658,8 +9678,21 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
     layer 1 alone, binds the operator's cross-check evidence, repairs
     the state folder permissions, restores and verifies the candidate
     worktree, and only then fixes the execution's confirmed position
-    into the record. Re-running it after completion reports the
-    completed migration; a prepared migration resumes.
+    into the record. When the trial holds a received candidate, naming
+    the candidate worktree and verifying the candidate are conditions
+    of completion: omitting the worktree stops the migration at the
+    prepared stage instead of completing it unverified. Re-running it
+    after completion reports the completed migration, except that a
+    migration completed without verifying a candidate already
+    received at the position it confirmed — possible only under the
+    earlier form — is not reported as completed until the worktree
+    is named and that candidate verifies, which the re-run then
+    records; a prepared migration resumes. Whether the completed
+    migration still owes that verification is judged at its saved
+    confirmed position, never from the trial's later state: a
+    candidate received after that position is handled by the
+    trial's ordinary verification path and is never written back
+    into the migration record.
     """
     root = repository_root()
     path = necessity_private_destination(
@@ -9774,6 +9807,50 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
             existing = record["executions"].get(args.run_id)
             if existing is not None:
                 if migration is not None and migration["stage"] == "completed":
+                    confirmed = migration["confirmed"]
+                    if confirmed is None:
+                        raise StateError(
+                            "the completed migration records no confirmed "
+                            "trial position")
+                    migration_state, _evidence = trial_read_state(
+                        path, stored,
+                        snapshot_event_count=confirmed["event_count"])
+                    if migration_state["event_chain_digest"] \
+                            != confirmed["event_chain_digest"]:
+                        raise StateError(
+                            "the completed migration's confirmed trial "
+                            "position does not match the trial journal")
+                    if migration_state["current_work"]["candidate"] is not None \
+                            and migration["candidate"] is None:
+                        # A migration completed under the earlier form
+                        # could leave unverified a candidate that had
+                        # already been received when the migration
+                        # completed: its record names no verified
+                        # candidate even though the trial held one at
+                        # the position the migration confirmed.
+                        # Reporting it as completed would keep that
+                        # candidate beyond verification forever, so
+                        # the re-run must restore and verify the
+                        # candidate as of that position now and record
+                        # the result before the completed report is
+                        # made. A candidate received only after that
+                        # position is not the migration's to verify:
+                        # it belongs to the trial's ordinary
+                        # verification path, and the re-run leaves the
+                        # migration record untouched for it.
+                        if not args.candidate_worktree:
+                            raise StateError(
+                                "the completed migration did not verify "
+                                "the candidate received by its confirmed "
+                                "position; re-run with "
+                                "--candidate-worktree so the candidate "
+                                "is restored and verified")
+                        migration["candidate"] = migrate_restore_candidate(
+                            root, migration_state,
+                            Path(args.candidate_worktree),
+                            Path(args.candidate_diff)
+                            if args.candidate_diff else None)
+                        control_write_record(record_file, record)
                     control_write_pointer(root, identity)
                     print(json.dumps({
                         "schema_version": 1,
@@ -9944,10 +10021,21 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 "uid": after.st_uid, "device": after.st_dev,
                 "inode": after.st_ino,
             })
+        if state["current_work"]["candidate"] is not None \
+                and not args.candidate_worktree:
+            raise StateError(
+                "migration requires --candidate-worktree when the trial "
+                "holds a received candidate; the candidate must be "
+                "restored and verified before the migration can complete")
         if args.candidate_worktree:
             migration["candidate"] = migrate_restore_candidate(
                 root, state, Path(args.candidate_worktree),
                 Path(args.candidate_diff) if args.candidate_diff else None)
+        if state["current_work"]["candidate"] is not None \
+                and migration["candidate"] is None:
+            raise StateError(
+                "migration cannot complete while the trial's received "
+                "candidate is unverified")
         replayed, _evidence = trial_read_state(path, stored)
         if replayed != state:
             raise StateError("trial state changed during migration")
