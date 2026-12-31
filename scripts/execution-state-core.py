@@ -8909,6 +8909,22 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 raise StateError(
                     "the pending operation payload does not bind the "
                     "pending operation")
+            # The retry must carry the pending operation's own
+            # content, whether or not its append already landed: a
+            # request with different evidence or a different target
+            # digest is refused here, before either resolution branch,
+            # so a landed append is never confirmed against content
+            # the journal does not carry.
+            request_evidence = cloud_json(necessity_private_read(
+                necessity_private_destination(
+                    str(Path(args.evidence_file).absolute()),
+                    "trial event evidence")))
+            if request_evidence != saved_event.get("evidence") \
+                    or (getattr(args, "target_digest", "") or "") \
+                    != saved_event.get("target_digest"):
+                raise StateError(
+                    "the retried operation carries different content "
+                    "from the pending operation")
             landed = (
                 state["journal"]["event_count"] == pending["expected_event_count"]
                 and state["event_chain_digest"]
@@ -8939,16 +8955,6 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                     raise StateError(
                         "the pending operation payload does not continue "
                         "the trial journal")
-                request_evidence = cloud_json(necessity_private_read(
-                    necessity_private_destination(
-                        str(Path(args.evidence_file).absolute()),
-                        "trial event evidence")))
-                if request_evidence != saved_event.get("evidence") \
-                        or (getattr(args, "target_digest", "") or "") \
-                        != saved_event.get("target_digest"):
-                    raise StateError(
-                        "the retried operation carries different content "
-                        "from the pending operation")
                 resume_event = saved_event
                 # The pending marker stays in the control record
                 # until the resumed append below has landed and the
