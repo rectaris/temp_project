@@ -7259,6 +7259,23 @@ TRIAL_REVIEW_PACKET_KEYS = (
     "run_id", "approval_id", "attempt_id", "candidate_diff_digest",
     "reviewer_session_digest",
 )
+# A diagnosis review's packet carries three further fields binding it
+# to the diagnosis purpose, to the exact validation handoff whose
+# content failure latched the diagnosis hold, and to the basis receipt
+# the diagnosis dispatch chained from. The packet digest covers those
+# fields, so a receipt issued for an ordinary review — whose packet
+# carries none of them — can never be presented as a diagnosis, and a
+# diagnosis receipt names the exact failure it diagnosed.
+TRIAL_DIAGNOSIS_PACKET_KEYS = TRIAL_REVIEW_PACKET_KEYS + (
+    "purpose", "failed_handoff_digest", "basis_receipt_digest",
+)
+TRIAL_DIAGNOSIS_RECEIPT_KEYS = TRIAL_REVIEW_RECEIPT_KEYS | {
+    "purpose", "failed_handoff_digest", "basis_receipt_digest",
+}
+TRIAL_DIAGNOSIS_EVIDENCE_KEYS = {
+    "handoff_digest", "receipt_digest", "reproduction_digest",
+    "diagnosis_result", "classification", "invariant_affected",
+}
 
 # The one validation-authority rule the adopted controller implements
 # for delegated-write trials. The protected range comes from the
@@ -7709,9 +7726,24 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         # again until a fresh ready decision follows this handoff.
         work["ready_to_apply"] = False
     elif kind == "failure_diagnosis":
-        cloud_exact(evidence, {"handoff_digest", "receipt_digest", "reproduction_digest",
-                               "diagnosis_result", "classification", "invariant_affected"},
-                    "trial failure diagnosis")
+        # The evidence either carries the basis receipt digest the
+        # diagnosis packet bound, or — for a diagnosis recorded
+        # before that binding existed — carries no basis field at
+        # all; the earlier shape folds exactly as it did when it was
+        # recorded, so a retained history replays unchanged. When
+        # the field is present the fold verifies it against the
+        # basis the folded work records at this point, which is the
+        # same value the recording checked the receipt's packet
+        # against, so replay re-verifies the diagnosis binding.
+        if set(evidence) == TRIAL_DIAGNOSIS_EVIDENCE_KEYS | {"basis_receipt_digest"}:
+            require_digest(evidence["basis_receipt_digest"],
+                           "trial diagnosis basis receipt", allow_empty=True)
+            if evidence["basis_receipt_digest"] != trial_diagnosis_basis_digest(work):
+                raise StateError(
+                    "trial diagnosis does not bind the diagnosis basis receipt")
+        else:
+            cloud_exact(evidence, TRIAL_DIAGNOSIS_EVIDENCE_KEYS,
+                        "trial failure diagnosis")
         if not work["diagnosis_hold"] or work["validation_handoff"] is None:
             raise StateError("trial diagnosis requires a latched content failure")
         if work["closed"] is not None:
@@ -8814,12 +8846,36 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
                                       journal_info=metadata)
 
 
+def trial_diagnosis_basis_digest(work: dict[str, Any]) -> str:
+    """The basis receipt a trial diagnosis chains from, as the folded
+    work records it: the recorded diagnosis's receipt when one exists,
+    otherwise the recorded parent review's receipt, otherwise the
+    empty string. Dispatch, preparation and recording all derive the
+    basis from this one definition, so the value a diagnosis packet
+    binds is the value the recording checks it against."""
+    if work["diagnosis"] is not None:
+        return work["diagnosis"]["evidence"]["receipt_digest"]
+    if work["review"] is not None:
+        return work["review"]["evidence"]["receipt_digest"]
+    return ""
+
+
 def validate_trial_review_receipt(value: Any, state: dict[str, Any]) -> dict[str, Any]:
     """Validate the actual trial review receipt the parent read from
     disk: it must bind this trial, the current candidate and the
     reviewer session, and its packet digest must cover those bindings,
-    mirroring the schema 8 review receipt's self-consistency rules."""
-    receipt = cloud_exact(value, TRIAL_REVIEW_RECEIPT_KEYS, "trial review receipt")
+    mirroring the schema 8 review receipt's self-consistency rules.
+    A receipt whose packet carries the diagnosis binding must in
+    addition name the diagnosis purpose, the exact failed handoff the
+    trial's diagnosis hold is latched on, and the basis receipt the
+    diagnosis chained from, each as the folded state records them."""
+    if isinstance(value, dict) and set(value) == TRIAL_DIAGNOSIS_RECEIPT_KEYS:
+        receipt = cloud_exact(value, TRIAL_DIAGNOSIS_RECEIPT_KEYS,
+                              "trial diagnosis review receipt")
+        packet_keys = TRIAL_DIAGNOSIS_PACKET_KEYS
+    else:
+        receipt = cloud_exact(value, TRIAL_REVIEW_RECEIPT_KEYS, "trial review receipt")
+        packet_keys = TRIAL_REVIEW_PACKET_KEYS
     if type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1:
         raise StateError("trial review receipt schema is unsupported")
     candidate = state["current_work"]["candidate"]
@@ -8838,7 +8894,21 @@ def validate_trial_review_receipt(value: Any, state: dict[str, Any]) -> dict[str
         require_digest(receipt[field], field)
     if type(receipt["inherited_turns"]) is not int or receipt["inherited_turns"] != 0:
         raise StateError("trial review requires observed turn-zero inheritance")
-    packet = {key: receipt[key] for key in TRIAL_REVIEW_PACKET_KEYS}
+    if packet_keys is TRIAL_DIAGNOSIS_PACKET_KEYS:
+        if receipt["purpose"] != "diagnosis":
+            raise StateError("trial diagnosis receipt does not bind the diagnosis purpose")
+        require_digest(receipt["failed_handoff_digest"], "trial diagnosis failed handoff")
+        require_digest(receipt["basis_receipt_digest"], "trial diagnosis basis receipt",
+                       allow_empty=True)
+        work = state["current_work"]
+        handoff = work["validation_handoff"]
+        if handoff is None or receipt["failed_handoff_digest"] != handoff["event_digest"]:
+            raise StateError(
+                "trial diagnosis receipt does not bind the recorded failing handoff")
+        if receipt["basis_receipt_digest"] != trial_diagnosis_basis_digest(work):
+            raise StateError(
+                "trial diagnosis receipt does not bind the diagnosis basis receipt")
+    packet = {key: receipt[key] for key in packet_keys}
     if canonical_digest(packet) != receipt["packet_digest"]:
         raise StateError("trial review packet digest mismatch")
     return receipt
@@ -9085,6 +9155,9 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             receipt = validate_trial_review_receipt(
                 read_bounded_json(Path(receipt_file), "trial review receipt",
                                   outside_repository=True), state)
+            if "purpose" in receipt:
+                raise StateError("trial parent review requires the plain review receipt; "
+                                 "a diagnosis-bound receipt records no parent review")
             manifest = Path(manifest_file)
             manifest_digest = review_route_manifest_digest(manifest)
             review_turn_zero_from_manifest(manifest, receipt["reviewer_session_digest"],
@@ -9108,11 +9181,16 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             # manifest's turn-zero observation must carry the
             # receipt's packet, and the receipt digest the event
             # evidence claims must be the receipt document's own
-            # canonical digest. A digest-shaped string alone, or the
-            # pre-failure parent review's own receipt, releases
-            # nothing: the fold also refuses a receipt digest equal
-            # to the recorded parent review's or an earlier
-            # diagnosis's.
+            # canonical digest. The receipt's packet must also bind
+            # the diagnosis purpose, the failed handoff and the basis
+            # receipt, and the event evidence must reproduce the
+            # handoff and basis digests the packet binds, so an
+            # ordinary review receipt collected before the failure —
+            # or the pre-failure parent review's own receipt —
+            # releases nothing: the fold also refuses a receipt digest
+            # equal to the recorded parent review's or an earlier
+            # diagnosis's, and verifies the basis digest the evidence
+            # carries against the folded basis.
             receipt_file = getattr(args, "review_receipt", None)
             manifest_file = getattr(args, "review_resource_manifest", None)
             if not receipt_file or not manifest_file:
@@ -9121,13 +9199,21 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             receipt = validate_trial_review_receipt(
                 read_bounded_json(Path(receipt_file), "trial diagnosis review receipt",
                                   outside_repository=True), state)
+            if "purpose" not in receipt:
+                raise StateError("trial failure diagnosis requires a receipt whose packet "
+                                 "binds the diagnosis purpose and the failed handoff; "
+                                 "an ordinary review receipt records no diagnosis")
             manifest = Path(manifest_file)
             manifest_digest = review_route_manifest_digest(manifest)
             review_turn_zero_from_manifest(manifest, receipt["reviewer_session_digest"],
                                            receipt["packet_digest"],
                                            receipt["inheritance_evidence_digest"])
             if (review_route_manifest_digest(manifest) != manifest_digest
-                    or evidence.get("receipt_digest") != canonical_digest(receipt)):
+                    or evidence.get("receipt_digest") != canonical_digest(receipt)
+                    or evidence.get("handoff_digest")
+                    != receipt["failed_handoff_digest"]
+                    or evidence.get("basis_receipt_digest")
+                    != receipt["basis_receipt_digest"]):
                 raise StateError("trial diagnosis evidence disagrees with the actual "
                                  "independent review receipt or manifest")
         if args.event_type == "implementation_accepted":
