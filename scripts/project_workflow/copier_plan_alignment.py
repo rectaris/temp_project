@@ -49,13 +49,13 @@ def require_plan_execution_state_alignment(
     root: Path, fail: Callable[[str], None]
 ) -> None:
     # Stage D-5R B5: both execution-state wrappers retired; the core is
-    # the standalone controller and its correspondence stays strict.
+    # the standalone controller.
+    # Distribution freeze (Issue #288): the template copy no longer has to
+    # correspond to the root core. It is pinned to the v1.12.0 distribution
+    # baseline by require_frozen_distribution_files in
+    # scripts/check-copier-template.py, so only the root core's markers are
+    # verified here.
     root_core = root / "scripts/execution-state-core.py"
-    template_core = root / "template/.project-agent-workflow/scripts/execution-state-core.py"
-    if root_core.read_bytes() != template_core.read_bytes():
-        fail("execution state core root/template scripts differ")
-    if (root_core.stat().st_mode & 0o777) != (template_core.stat().st_mode & 0o777):
-        fail("execution state core root/template script modes differ")
     execution_state_text = root_core.read_text(encoding="utf-8")
     for marker in (
         '"diagnosis_required"', "MAX_DIAGNOSIS_ATTEMPTS",
