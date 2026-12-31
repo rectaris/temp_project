@@ -6661,6 +6661,130 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                 "trial projection diverged from its retained journal prefix",
                 str(caught.exception))
 
+    def test_trial_read_state_accepts_pre_accumulation_diagnosis_projection(self):
+        # A projection published before the diagnosis receipt
+        # accumulation existed (Issue #268) records its second
+        # diagnosis without prior_receipt_digests, while replaying the
+        # same journal under the current fold adds the accumulated
+        # earlier receipt. The read accepts exactly that one missing
+        # key, returns the replayed state with the accumulation
+        # restored — so every consumed receipt stays refused — and
+        # leaves the retained projection file untouched. The same
+        # missing key combined with any other difference still
+        # refuses as a projection divergence.
+        fixture = self.start_cli_trial()
+        state_path = fixture["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "event-1")
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "event-2")
+        self.record_cli_event(state_path, "delegated_worker_finished",
+                              {"attempt_id": "attempt-1",
+                               "completion_digest": digest("completion")},
+                              "event-3")
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+            failing = None
+            events = []
+            for kind, event_id, evidence in (
+                    ("candidate_received", "event-4",
+                     {"attempt_id": "attempt-1",
+                      "paths": ["product/example.py"],
+                      "diff_digest": digest("diff-attempt-1"),
+                      "result_state_digest": digest("result")}),
+                    ("validation_handoff_recorded", "event-5",
+                     self.content_failure_handoff(state)),
+                    ("failure_diagnosis", "event-6",
+                     {"handoff_digest": None,
+                      "receipt_digest": digest("diagnosis-receipt-1"),
+                      "reproduction_digest": digest("reproduction-1"),
+                      "diagnosis_result": "inconclusive",
+                      "classification": "none",
+                      "invariant_affected": False}),
+                    ("failure_diagnosis", "event-7",
+                     {"handoff_digest": None,
+                      "receipt_digest": digest("diagnosis-receipt-2"),
+                      "reproduction_digest": digest("reproduction-2"),
+                      "diagnosis_result": "disputed",
+                      "classification": "none",
+                      "invariant_affected": False})):
+                if kind == "failure_diagnosis":
+                    evidence = dict(evidence,
+                                    handoff_digest=failing["event_digest"])
+                event = STATE_MODULE.trial_new_event(
+                    state, SimpleNamespace(event_id=event_id,
+                                           elapsed_seconds=0.0),
+                    kind, "", evidence)
+                STATE_MODULE.trial_fold(state, event)
+                if kind == "validation_handoff_recorded":
+                    failing = event
+                events.append(event)
+            self.assertEqual(
+                [digest("diagnosis-receipt-1")],
+                state["current_work"]["diagnosis"]["prior_receipt_digests"])
+            journal = Path(state["journal"]["path"])
+            records = journal.with_name(journal.name + ".records")
+            with open(journal, "ab") as handle:
+                for event in events:
+                    raw = STATE_MODULE.necessity_bytes(event)
+                    handle.write(raw)
+                    key = (digest(event["event_id"]).removeprefix("sha256:")
+                           + ".json")
+                    STATE_MODULE.atomic_write_private_bytes(
+                        records / key, raw, create_new=True)
+            STATE_MODULE.trial_publish(Path(state_path), state)
+            legacy = json.loads(json.dumps(state))
+            del legacy["current_work"]["diagnosis"]["prior_receipt_digests"]
+            STATE_MODULE.trial_publish(Path(state_path), legacy)
+            retained = Path(state_path).read_bytes()
+            stored = json.loads(retained)
+            replayed, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored)
+            self.assertEqual(
+                [digest("diagnosis-receipt-1")],
+                replayed["current_work"]["diagnosis"]["prior_receipt_digests"])
+            self.assertEqual(retained, Path(state_path).read_bytes())
+            # The missing key together with any other difference is
+            # still a divergence, not the pre-accumulation shape.
+            tampered = json.loads(json.dumps(legacy))
+            tampered["current_work"]["environment_retries"] = 1
+            STATE_MODULE.trial_publish(Path(state_path), tampered)
+            stored = json.loads(Path(state_path).read_text())
+            with self.assertRaises(STATE_MODULE.StateError) as caught:
+                STATE_MODULE.trial_read_state(Path(state_path), stored)
+            self.assertIn(
+                "trial projection diverged from its retained journal prefix",
+                str(caught.exception))
+            STATE_MODULE.trial_publish(Path(state_path), legacy)
+            stored = json.loads(Path(state_path).read_text())
+            replayed, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored)
+        # Both consumed receipts stay refused on the replayed state,
+        # and a fresh receipt still records its diagnosis, extending
+        # the accumulation in order.
+        def diagnosis(receipt, event_id):
+            return (event_id, {"handoff_digest": failing["event_digest"],
+                               "receipt_digest": digest(receipt),
+                               "reproduction_digest": digest("reproduction-3"),
+                               "diagnosis_result": "confirmed",
+                               "classification": "repair_required",
+                               "invariant_affected": True})
+
+        for receipt in ("diagnosis-receipt-1", "diagnosis-receipt-2"):
+            event_id, evidence = diagnosis(receipt, "diagnosis-reused-" + receipt)
+            with self.assertRaises(STATE_MODULE.StateError):
+                self.fold(replayed, "failure_diagnosis", evidence, event_id)
+        event_id, evidence = diagnosis("diagnosis-receipt-3", "diagnosis-fresh-third")
+        self.fold(replayed, "failure_diagnosis", evidence, event_id)
+        self.assertEqual(
+            [digest("diagnosis-receipt-1"), digest("diagnosis-receipt-2")],
+            replayed["current_work"]["diagnosis"]["prior_receipt_digests"])
+        self.assertEqual(replayed["current_work"]["diagnosis_outcome"],
+                         "repair_required")
+
     def test_trial_journal_replacement_with_same_content_is_accepted(self):
         # The journal file is replaced by a byte-identical copy (a new
         # file) inside one boot generation: the layer 1 replay passes

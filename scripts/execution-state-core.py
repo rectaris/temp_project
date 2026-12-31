@@ -8260,6 +8260,49 @@ def control_accepted_run(root: Path, accepted_commit: str) -> str | None:
     return matches[0] if matches else None
 
 
+def trial_prefix_matches_stored(prefix: dict[str, Any] | None,
+                                stored: dict[str, Any]) -> bool:
+    """Whether a replayed journal prefix matches the retained projection.
+
+    The comparison is exact, with one bounded exception for the shape a
+    projection published before the diagnosis receipt accumulation
+    (Issue #268) took: that projection's current diagnosis reference
+    carries no ``prior_receipt_digests``, while replaying its journal
+    under the current fold adds the accumulated earlier receipts. The
+    exception applies only when the stored reference lacks the key,
+    the replayed reference carries a nonempty list of digests under
+    it, and removing that one key from a copy of the replayed prefix
+    makes the two projections identical as canonical bytes — so a
+    stored value of any other shape, a difference anywhere else, and
+    type differences the Python equality would hide all still refuse.
+    The stored projection itself is never modified here: the state a
+    successful read returns is the replayed one, accumulation
+    included, so the consumed-receipt check keeps its full set and
+    the next append publishes the current shape.
+    """
+    if prefix is None:
+        return False
+    if necessity_bytes(prefix) == necessity_bytes(stored):
+        return True
+    replayed = prefix["current_work"].get("diagnosis")
+    retained = stored["current_work"].get("diagnosis")
+    if not isinstance(replayed, dict) or not isinstance(retained, dict):
+        return False
+    if "prior_receipt_digests" in retained:
+        return False
+    accumulated = replayed.get("prior_receipt_digests")
+    if not isinstance(accumulated, list) or not accumulated:
+        return False
+    try:
+        for item in accumulated:
+            require_digest(item, "trial diagnosis prior receipt")
+    except StateError:
+        return False
+    adjusted = json.loads(json.dumps(prefix))
+    del adjusted["current_work"]["diagnosis"]["prior_receipt_digests"]
+    return necessity_bytes(adjusted) == necessity_bytes(stored)
+
+
 def trial_publish(path: Path, state: dict[str, Any]) -> None:
     trial_projection(state)
     raw = necessity_bytes(state)
@@ -8320,7 +8363,7 @@ def trial_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = 
                 trial_fold(state, event)
                 if state["journal"]["event_count"] == published:
                     prefix = json.loads(json.dumps(state))
-            if prefix != stored:
+            if not trial_prefix_matches_stored(prefix, stored):
                 raise StateError("trial projection diverged from its retained journal prefix")
             extras = {item.name for item in record_directory.iterdir()} - record_keys
             if extras:

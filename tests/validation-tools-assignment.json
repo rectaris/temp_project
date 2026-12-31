@@ -934,6 +934,7 @@
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_control_entry_records_reservation_counters", "seconds": 4.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_confirmed_read_refuses_legacy_zero_counters", "seconds": 4.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_read_state_refuses_legacy_retry_projection", "seconds": 6.0, "shard": "shard-2"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_read_state_accepts_pre_accumulation_diagnosis_projection", "seconds": 6.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_fold_handoff_after_applied_closure_and_acceptance_recheck", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_acceptance_refuses_rename_from_outside_candidate_paths", "seconds": 3.0, "shard": "shard-2"},
     {"id": "validation_tools.worktrees.TaskPublicationTest.test_non_trial_publication_lock_only_yields_when_no_trial_applies", "seconds": 1.5, "shard": "shard-2"},
