@@ -11,7 +11,8 @@ Establish these before writing anything, from live repository state:
 - the candidate commit to release, and whether the working tree is clean;
 - the intended version;
 - the source ref the work is developed on, the integration ref a pull request would target, and the ref a tag would be created at;
-- whether a pull request was requested, and whether a GitHub Release object was requested.
+- whether a pull request was requested, and whether a GitHub Release object was requested;
+- whether any part of the release content was produced by a delegated execution (a schema 9 trial or a schema 10 standing execution), and, when it was, the acceptance record and run identity that content traces to.
 
 Do not copy `dev`, `main`, or a version number from a past release plan. Past plans record what those refs were at the time; read the current ones.
 
@@ -130,6 +131,8 @@ git push origin refs/tags/<tag>
 
 This step establishes which effects the owner has agreed to at all. It does not pre-approve a payload that does not exist yet: the publication OID appears in step 8, the tag object in step 10, and the Release notes in step 11. Immediately before each call, confirm that the authorization still names that effect and that exact target, and ask again when the concrete payload differs from what was described here.
 
+No delegated execution substitutes for any of these authorizations. A trial or standing execution's acceptance, start right, independent review, or completion record never authorizes a branch push, a pull request, a tag, or a GitHub Release; publication stays with the owner's individual decisions. When the release content traces to a delegated execution, name that execution record in the authorization request, so the owner decides with the provenance in view.
+
 ## 8. Integrate
 
 For a requested pull-request path, push the source branch first, so the pull request describes the commit that was actually validated rather than a stale remote branch:
@@ -224,4 +227,5 @@ Report these as separate facts, and do not merge them into one success claim:
 - the CI outcome for that commit, and any check that was skipped or unavailable;
 - the downstream verification result per baseline, including what it does not prove;
 - the rehearsal result per downstream project: whether the import applied, what its validation set returned, and which findings it raised;
-- the GitHub Release URL, or an explicit statement that no Release was published and why.
+- the GitHub Release URL, or an explicit statement that no Release was published and why;
+- the delegated-execution provenance of the released content: the acceptance record and run identity it traces to, or an explicit statement that no part of it came from a delegated execution.

@@ -25,6 +25,8 @@ Preparation and publication are separate phases. Completing preparation is never
 
 Each external effect needs its own exact authorization: a branch push, a tag push, a pull request, and a GitHub Release are four separate effects. Apply `docs/agent/SPEC_EXTERNAL_SERVICES.md` to each one, and reuse an existing user authorization only when it already names that exact effect and target.
 
+A delegated execution never authorizes a release effect. A trial (schema 9) or standing execution (schema 10), its acceptance record, its start right, and its completion record are evidence about how content was produced, not publication permission. Content a delegated execution produced is published only under the owner's own authorization for each exact effect, and the release request names the execution record the content traces to.
+
 A checked release plan records what one past release did. It is evidence about history, not reusable permission and not proof that a later publication succeeded.
 
 ## Working Rules
