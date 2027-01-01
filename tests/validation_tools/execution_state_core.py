@@ -9326,5 +9326,426 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                 STATE_MODULE.trial_recover_reservation(recover, root=self.repo)
 
 
+class StandingDelegatedWriteTest(unittest.TestCase):
+    """Schema 10 (standing delegated write) coverage: the acceptance
+    record's shape and admitted ranges, the start-right reservation in
+    the shared execution control record, and the lifecycle from start
+    to acceptance, exercised through the CLI the way an operator runs
+    it. The fixture mirrors DelegatedWriteTrialTest's repository."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="standing-fixture-"))
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+        # Each test registers its fixture repository under its own
+        # numeric repository identity, so the shared control directory
+        # never mixes two tests' records; the record and lock files
+        # are removed again when the test ends.
+        self.repository_id = 2_000_000_000 + zlib.crc32(str(self.base).encode("utf-8")) % 100_000_000
+        for candidate_id in (self.repository_id, self.repository_id + 1):
+            stem = STATE_MODULE.control_record_stem(f"example.invalid/{candidate_id}")
+            self.addCleanup(stem.with_suffix(".json").unlink, missing_ok=True)
+            self.addCleanup(stem.with_suffix(".lock").unlink, missing_ok=True)
+            self.addCleanup(shutil.rmtree,
+                            STATE_MODULE.control_history_directory(stem),
+                            ignore_errors=True)
+
+            def remove_payloads(stem=stem):
+                for payload in STATE_MODULE.control_directory().glob(
+                        stem.name + ".pending-*"):
+                    payload.unlink(missing_ok=True)
+            self.addCleanup(remove_payloads)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        for arguments in (["init", "-q"], ["config", "user.email", "standing@example.invalid"],
+                          ["config", "user.name", "Standing Fixture"],
+                          ["config", "commit.gpgsign", "false"]):
+            subprocess.run(["git", *arguments], cwd=self.repo, check=True)
+        self.policy_file = self.repo / "docs/agent/delegation-policy.json"
+        self.policy_file.parent.mkdir(parents=True)
+
+    def git(self, *arguments):
+        return subprocess.run(["git", *arguments], cwd=self.repo, check=True,
+                              stdout=subprocess.PIPE, text=True).stdout.strip()
+
+    def commit_all(self, message):
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", message], cwd=self.repo, check=True)
+        return self.git("rev-parse", "HEAD")
+
+    def write_policy(self, policy):
+        self.policy_file.write_text(json.dumps(policy, indent=2, sort_keys=True) + "\n")
+
+    def policy_v2(self, adoption_commit):
+        value = json.loads((ROOT / "template/docs/agent/delegation-policy.json.jinja").read_text())
+        value.update(owner_instruction="Standing fixture instruction.",
+                     owner_source="offline fixture; not operational adoption",
+                     controller_adoption_commit=adoption_commit)
+        value["schema_version"] = 2
+        value["policy_version"] = "necessity-2"
+        value["write_delegation"] = json.loads(json.dumps(STATE_MODULE.NECESSITY_WRITE_DELEGATION))
+        return value
+
+    def policy_v3(self, adoption_commit):
+        policy = self.policy_v2(adoption_commit)
+        policy["schema_version"] = 3
+        policy["policy_version"] = "necessity-3"
+        policy["execution_mode"] = STATE_MODULE.STANDING_EXECUTION_MODE
+        policy["write_delegation"] = json.loads(
+            json.dumps(STATE_MODULE.NECESSITY_WRITE_DELEGATION_STANDING))
+        return policy
+
+    def install_control(self):
+        for relative, physical in STATE_MODULE.necessity_control_paths(self.repo):
+            destination = self.repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical,
+                         destination)
+
+    def register_control(self):
+        result = subprocess.run(
+            [sys.executable, str(STATE_SCRIPT), "execution-control-init",
+             "--repository-id", str(self.repository_id),
+             "--repository-full-name", "fixture/standing-repo",
+             "--repository-host", "example.invalid",
+             "--basis", "validation fixture registration"],
+            cwd=self.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if result.returncode != 0:
+            raise AssertionError(f"control registration failed: {result.stderr}")
+        return result
+
+    def cli(self, *arguments, check=True):
+        result = subprocess.run([sys.executable, str(STATE_SCRIPT), *arguments],
+                                cwd=self.repo, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        if check and result.returncode != 0:
+            raise AssertionError(f"standing CLI failed: {arguments}: {result.stderr}")
+        return result
+
+    def evidence_file(self, name, value):
+        path = self.base / f"{name}.json"
+        path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+        path.chmod(0o600)
+        return str(path)
+
+    def standing_record(self, *, number=999, task_id="issue-999-fixture",
+                        source_head, policy_digest, **overrides):
+        authority_scope = ["scripts/lint-project-workflow.sh", "tests/smoke.sh"]
+        record = {
+            "work_reference": {
+                "type": "issue",
+                "issue_number": number,
+                "issue_url": f"https://example.invalid/issues/{number}",
+            },
+            "task_id": task_id,
+            "task_revision_digest": digest(f"task-revision-{task_id}"),
+            "specification": "Implement the fixture change.",
+            "decision_basis": "Stage 1 design section 5.3.",
+            "source_head": source_head,
+            "write_scope": ["product/example.py"],
+            "acceptance": "The fixture check passes.",
+            "validation": {"focused": ["focused-check"],
+                           "authoritative": ["authoritative-check"]},
+            "validation_authority": {
+                "rule_id": "mandatory-validation-fixed-scope-v1",
+                "scope": authority_scope,
+                "scope_digest": canonical_digest(
+                    {"rule_id": "mandatory-validation-fixed-scope-v1",
+                     "scope": authority_scope}),
+            },
+            "policy_identity": {
+                "policy_version": "necessity-3",
+                "policy_digest": policy_digest,
+            },
+            "owner_decisions": [],
+            "risk": "low",
+            "ambiguity": "low",
+            "tier": 1,
+            "backend": "codex",
+            "profile": "scoped_worker",
+            "profile_config_digest": digest("profile-config"),
+            "validation_route": "vps_handoff",
+            "candidate_attempts": {"initial": 1, "correction": 1},
+        }
+        record.update(overrides)
+        return record
+
+    def standing_review_artifacts(self, run_id, attempt_id, candidate_diff_digest):
+        helper = PlanExecutionStateTest()
+        helper.repo = self.repo
+        packet = {"run_id": run_id, "attempt_id": attempt_id,
+                  "candidate_diff_digest": candidate_diff_digest,
+                  "reviewer_session_digest": digest("standing-review-session")}
+        packet_digest = canonical_digest(packet)
+        manifest = helper.resource_manifest(
+            run_id, session="standing-review-session",
+            review_packet_digest=packet_digest,
+            final_message=verdict_message())
+        resources = json.loads(manifest.read_text())["resource_observations"]
+        receipt = {"schema_version": 1, **packet, "packet_digest": packet_digest,
+                   "inheritance_evidence_digest": resources["evidence_digests"]["codex_hooks"],
+                   "inherited_turns": 0}
+        evidence = {"receipt_digest": canonical_digest(receipt),
+                    "manifest_digest": STATE_MODULE.review_route_manifest_digest(manifest),
+                    "finding_severities": []}
+        return (self.evidence_file("standing-review-receipt", receipt),
+                str(manifest), evidence)
+
+    def standing_handoff_attestation(self, run_id, evidence):
+        attestation = {"schema_version": 1, "run_id": run_id,
+                       "handoff_id": evidence["handoff_id"],
+                       "runner": evidence["runner"],
+                       "candidate_diff_digest": evidence["diff_digest"],
+                       "base_head": evidence["base_head"],
+                       "preflight_passed": evidence["preflight_passed"],
+                       "commands": evidence["commands"],
+                       "failure_classification": evidence["failure_classification"]}
+        evidence["attestation_digest"] = canonical_digest(attestation)
+        return self.evidence_file(
+            f"standing-handoff-attestation-{evidence['handoff_id']}", attestation)
+
+    def test_standing_acceptance_validation(self):
+        record = self.standing_record(source_head="a" * 40,
+                                      policy_digest=digest("policy"))
+        self.assertEqual(STATE_MODULE.validate_standing_acceptance(record), record)
+        refused = [
+            ("risk", "high"), ("ambiguity", "high"), ("tier", 2),
+            ("profile", "unbounded_worker"), ("validation_route", "local"),
+            ("backend", ""),
+        ]
+        for key, value in refused:
+            candidate = json.loads(json.dumps(record))
+            candidate[key] = value
+            with self.assertRaises(STATE_MODULE.StateError, msg=key):
+                STATE_MODULE.validate_standing_acceptance(candidate)
+        candidate = json.loads(json.dumps(record))
+        candidate["policy_identity"]["policy_version"] = "necessity-2"
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.validate_standing_acceptance(candidate)
+        candidate = json.loads(json.dumps(record))
+        candidate["owner_decisions"] = [
+            {"kind": "unknown_kind", "status": "decided", "note": "n"}]
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.validate_standing_acceptance(candidate)
+        candidate = json.loads(json.dumps(record))
+        candidate["owner_decisions"] = [
+            {"kind": "release", "status": "decided", "note": "n"},
+            {"kind": "release", "status": "decided", "note": "n"}]
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.validate_standing_acceptance(candidate)
+        candidate = json.loads(json.dumps(record))
+        candidate["candidate_attempts"] = {"initial": 2, "correction": 1}
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.validate_standing_acceptance(candidate)
+        # The start right is a pure function of the task identity and
+        # its revision digest: the same task at the same revision maps
+        # to the same right, and any other revision maps elsewhere.
+        right = STATE_MODULE.standing_start_right_id(
+            record["task_id"], record["task_revision_digest"])
+        self.assertEqual(right, STATE_MODULE.standing_start_right_id(
+            record["task_id"], record["task_revision_digest"]))
+        self.assertNotEqual(right, STATE_MODULE.standing_start_right_id(
+            record["task_id"], digest("another-revision")))
+
+    def prepare_standing(self, record_overrides=None, policy="v3"):
+        """Control installed and registered, the chosen policy adopted,
+        and one standing acceptance record committed. Returns
+        (policy_commit, head)."""
+        self.install_control()
+        control = self.commit_all("control")
+        if policy == "v3":
+            self.write_policy(self.policy_v3(control))
+        else:
+            self.write_policy(self.policy_v2(control))
+        policy_commit = self.commit_all(f"policy {policy}")
+        policy_digest = digest(self.policy_file.read_bytes())
+        record = self.standing_record(
+            source_head=policy_commit, policy_digest=policy_digest,
+            **(record_overrides or {}))
+        relative = (f"docs/agent/delegated-write-executions/"
+                    f"{record['work_reference']['issue_number']}-fixture.json")
+        target = self.repo / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("standing acceptance record")
+        self.register_control()
+        return policy_commit, head, relative
+
+    def standing_init(self, state_name, run_id, relative, head, check=True):
+        return self.cli("standing-init", str(self.base / state_name),
+                        "--run-id", run_id,
+                        "--execution-policy", "docs/agent/delegation-policy.json",
+                        "--execution-policy-commit", head,
+                        "--acceptance-record", relative,
+                        "--acceptance-publication-commit", head,
+                        "--source-head", head, check=check)
+
+    def test_standing_init_refuses_necessity2_policy(self):
+        _policy_commit, head, relative = self.prepare_standing(policy="v2")
+        refused = self.standing_init("standing-v2.state", "standing-run-v2",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.base / "standing-v2.state").exists())
+
+    def test_standing_init_refuses_pending_owner_decision(self):
+        _policy_commit, head, relative = self.prepare_standing(
+            record_overrides={"owner_decisions": [
+                {"kind": "release", "status": "pending",
+                 "note": "Owner decision still open."}]})
+        refused = self.standing_init("standing-pending.state", "standing-run-pending",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+
+    def test_standing_init_refuses_policy_identity_mismatch(self):
+        _policy_commit, head, relative = self.prepare_standing()
+        target = self.repo / relative
+        record = json.loads(target.read_text())
+        record["policy_identity"]["policy_digest"] = digest("another-policy")
+        target.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("mismatched policy identity")
+        refused = self.standing_init("standing-mismatch.state", "standing-run-mismatch",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+
+    def test_standing_init_and_record_through_cli(self):
+        policy_commit, head, relative = self.prepare_standing()
+        # A second task's record, committed after the first, so the
+        # first record's own publication checks stay exact.
+        policy_digest = digest(self.policy_file.read_bytes())
+        second = self.standing_record(
+            number=1000, task_id="issue-1000-fixture",
+            source_head=policy_commit, policy_digest=policy_digest)
+        second_relative = "docs/agent/delegated-write-executions/1000-fixture.json"
+        second_target = self.repo / second_relative
+        second_target.write_text(json.dumps(second, indent=2, sort_keys=True) + "\n")
+        second_head = self.commit_all("second standing acceptance record")
+        state_path = str(self.base / "standing-run-1.state")
+        self.standing_init("standing-run-1.state", "standing-run-1",
+                           relative, second_head)
+        start_right = STATE_MODULE.standing_start_right_id(
+            "issue-999-fixture", digest("task-revision-issue-999-fixture"))
+        with chdir(self.repo):
+            _path, control = STATE_MODULE.control_read_record(self.repo)
+        self.assertIn(start_right, control["reservations"])
+        self.assertFalse(control["reservations"][start_right]["closed"])
+        entry = control["executions"]["standing-run-1"]
+        self.assertEqual(entry["schema_version"], 10)
+        self.assertEqual(entry["start_right_id"], start_right)
+        # The same task at the same revision can never reserve its
+        # start right twice, and no second standing execution may
+        # start while this one is open.
+        duplicate = self.standing_init("standing-run-2.state", "standing-run-2",
+                                       relative, second_head, check=False)
+        self.assertNotEqual(duplicate.returncode, 0)
+        blocked = self.cli("standing-init", str(self.base / "standing-run-3.state"),
+                           "--run-id", "standing-run-3",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", second_head,
+                           "--acceptance-record", second_relative,
+                           "--acceptance-publication-commit", second_head,
+                           "--source-head", second_head, check=False)
+        self.assertNotEqual(blocked.returncode, 0)
+        serial = 0
+
+        def record_event(kind, evidence, *extra):
+            nonlocal serial
+            serial += 1
+            self.cli("standing-record", state_path, "--run-id", "standing-run-1",
+                     "--event-id", f"event-{serial}", "--event-type", kind,
+                     "--evidence-file",
+                     self.evidence_file(f"standing-evidence-{serial}", evidence),
+                     *extra)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+        record_event("delegated_attempt_started", {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1", "completion_digest": digest("completion")})
+        product = self.repo / "product/example.py"
+        product.parent.mkdir(parents=True, exist_ok=True)
+        product.write_text("VALUE = 1\n")
+        accepted_commit = self.commit_all("product change")
+        candidate_diff = subprocess.run(
+            ["git", "diff", "--binary", "--full-index", second_head, accepted_commit,
+             "--", "product/example.py"],
+            cwd=self.repo, check=True, capture_output=True).stdout
+        candidate_digest = digest(candidate_diff)
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+                      "diff_digest": candidate_digest,
+                      "result_state_digest": digest("result")})
+        receipt_path, manifest_path, review_evidence = self.standing_review_artifacts(
+            "standing-run-1", "attempt-1", candidate_digest)
+        record_event("parent_review", review_evidence,
+                     "--review-receipt", receipt_path,
+                     "--review-resource-manifest", manifest_path)
+        handoff_evidence = {"handoff_id": "handoff-1", "runner": "vps-fixture",
+                            "diff_digest": candidate_digest, "base_head": second_head,
+                            "preflight_passed": True,
+                            "commands": [{"command": name, "exit_code": 0,
+                                          "output_digest": digest(name)}
+                                         for name in ("focused-check", "authoritative-check")],
+                            "failure_classification": "none",
+                            "attestation_digest": digest("attestation")}
+        attestation_path = self.standing_handoff_attestation(
+            "standing-run-1", handoff_evidence)
+        record_event("validation_handoff_recorded", handoff_evidence,
+                     "--handoff-attestation", attestation_path)
+        record_event("candidate_ready_to_apply", {"diff_digest": candidate_digest})
+        record_event("delegated_attempt_closed", {"outcome": "applied"})
+        record_event("implementation_accepted", {"commit": accepted_commit})
+        with chdir(self.repo):
+            _path, control = STATE_MODULE.control_read_record(self.repo)
+        self.assertTrue(control["reservations"][start_right]["closed"])
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.standing_read_state(
+                Path(state_path), json.loads(Path(state_path).read_text()))
+        self.assertEqual(state["schema_version"], 10)
+        self.assertEqual(state["state"], "accepted")
+        # Closure does not revive the start right: the same task at
+        # the same revision stays refused, while the second task may
+        # now start and close through the terminal path. Both later
+        # admissions name the repository's current head, which the
+        # accepted product commit advanced past second_head.
+        revival = self.cli("standing-init", str(self.base / "standing-run-4.state"),
+                           "--run-id", "standing-run-4",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", accepted_commit,
+                           "--acceptance-record", relative,
+                           "--acceptance-publication-commit", accepted_commit,
+                           "--source-head", accepted_commit, check=False)
+        self.assertNotEqual(revival.returncode, 0)
+        second_state = str(self.base / "standing-run-3.state")
+        self.cli("standing-init", second_state,
+                 "--run-id", "standing-run-3",
+                 "--execution-policy", "docs/agent/delegation-policy.json",
+                 "--execution-policy-commit", accepted_commit,
+                 "--acceptance-record", second_relative,
+                 "--acceptance-publication-commit", accepted_commit,
+                 "--source-head", accepted_commit)
+        serial = 100
+
+        def record_second(kind, evidence):
+            nonlocal serial
+            serial += 1
+            self.cli("standing-record", second_state, "--run-id", "standing-run-3",
+                     "--event-id", f"event-{serial}", "--event-type", kind,
+                     "--evidence-file",
+                     self.evidence_file(f"standing-evidence-{serial}", evidence))
+
+        record_second("delegated_attempt_reserved",
+                      {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+        record_second("delegated_attempt_started", {"attempt_id": "attempt-1"})
+        record_second("delegated_worker_finished",
+                      {"attempt_id": "attempt-1", "completion_digest": digest("completion")})
+        record_second("delegated_attempt_closed",
+                      {"outcome": "aborted_scheme_redesign",
+                       "reason": "Fixture terminal closure."})
+        second_right = STATE_MODULE.standing_start_right_id(
+            "issue-1000-fixture", digest("task-revision-issue-1000-fixture"))
+        with chdir(self.repo):
+            _path, control = STATE_MODULE.control_read_record(self.repo)
+        self.assertTrue(control["reservations"][second_right]["closed"])
+
+
 if __name__ == "__main__":
     unittest.main()

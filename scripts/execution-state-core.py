@@ -6865,9 +6865,15 @@ def control_validate_record(record: Any) -> dict:
 
 
 def control_validate_execution_entry(entry: Any) -> dict:
-    cloud_exact(entry, CONTROL_EXECUTION_KEYS, "execution control entry")
-    if entry["schema_version"] != TRIAL_SCHEMA_VERSION:
-        raise StateError("execution control entry schema does not match")
+    if isinstance(entry, dict) and entry.get("schema_version") == STANDING_SCHEMA_VERSION:
+        cloud_exact(entry, CONTROL_STANDING_EXECUTION_KEYS, "execution control entry")
+        if not isinstance(entry["start_right_id"], str) \
+                or not ID_RE.fullmatch(entry["start_right_id"]):
+            raise StateError("execution control entry start right is malformed")
+    else:
+        cloud_exact(entry, CONTROL_EXECUTION_KEYS, "execution control entry")
+        if entry["schema_version"] != TRIAL_SCHEMA_VERSION:
+            raise StateError("execution control entry schema does not match")
     for key in ("event_count", "initial_reservations", "correction_reservations"):
         if not isinstance(entry[key], int) or isinstance(entry[key], bool) \
                 or entry[key] < 0:
@@ -8216,7 +8222,7 @@ def trial_write_registry(root: Path, registry: dict[str, Any]) -> None:
             raise StateError("delegated-write trial reservation closure must be boolean")
     record["reservations"] = reservations
     for run_id, entry in record["executions"].items():
-        reservation = reservations.get(entry["approval_id"])
+        reservation = reservations.get(entry.get("approval_id"))
         if reservation is not None and reservation["run_id"] == run_id:
             entry["closed"] = reservation["closed"]
     open_runs = [
@@ -9489,6 +9495,1915 @@ def trial_recover_reservation(args: argparse.Namespace, *, root: Path | None = N
                          sort_keys=True, separators=(",", ":")))
 
 
+STANDING_SCHEMA_VERSION = 10
+STANDING_ACCEPTANCE_PATH_RE = re.compile(
+    r"docs/agent/delegated-write-executions/([0-9]+)-[a-z0-9][a-z0-9-]*\.json")
+STANDING_ACCEPTANCE_KEYS = {
+    "work_reference", "task_id", "task_revision_digest", "specification",
+    "decision_basis", "source_head", "write_scope", "acceptance",
+    "validation", "validation_authority", "policy_identity",
+    "owner_decisions", "risk", "ambiguity", "tier", "backend", "profile",
+    "profile_config_digest", "validation_route", "candidate_attempts",
+}
+STANDING_POLICY_IDENTITY_KEYS = {"policy_version", "policy_digest"}
+STANDING_OWNER_DECISION_KEYS = {"kind", "status"}
+STANDING_OWNER_DECISION_KINDS = {
+    "release", "permission_or_authentication", "data_deletion_or_migration",
+    "other_owner_reserved",
+}
+STANDING_BINDING_KEYS = {
+    "start_right_id", "acceptance_path", "acceptance_record_digest",
+    "acceptance_publication_commit", "acceptance_source_head",
+    "task_id", "task_revision_digest", "specification_digest",
+    "decision_basis_digest", "acceptance_condition_digest",
+    "write_scope_digest", "validation_authority_rule_id",
+    "validation_authority_scope_digest", "validation_authority_floor_digest",
+    "validation_commands", "backend", "profile", "profile_config_digest",
+    "validation_route",
+}
+STANDING_IDENTITY_KEYS = (
+    "schema_version", "run_id", "work_reference", "source_head",
+    "implementation_mode", "execution_policy", "standing",
+)
+STANDING_STATE_KEYS = {
+    "schema_version", "run_id", "state", "work_reference", "source_head",
+    "implementation_mode", "execution_policy", "standing", "journal",
+    "current_work", "genesis_digest", "event_chain_digest",
+    "last_monotonic_ns",
+}
+STANDING_WORK_KEYS = {
+    "reservations", "open_attempt", "candidate", "review",
+    "validation_handoff", "environment_retries", "ready_to_apply", "closed", "accepted_commit",
+    "diagnosis_hold", "diagnosis_outcome", "diagnosis",
+}
+STANDING_EVENT_TYPES = {
+    "delegated_attempt_reserved", "delegated_attempt_started",
+    "delegated_worker_finished", "delegated_attempt_reservation_cancelled",
+    "candidate_received", "parent_review",
+    "validation_handoff_recorded", "failure_diagnosis", "candidate_ready_to_apply",
+    "delegated_attempt_closed", "implementation_accepted",
+}
+STANDING_HANDOFF_ATTESTATION_KEYS = {
+    "schema_version", "run_id", "handoff_id", "runner",
+    "candidate_diff_digest", "base_head", "preflight_passed",
+    "commands", "failure_classification",
+}
+STANDING_HANDOFF_COMMAND_KEYS = {"command", "exit_code", "output_digest"}
+STANDING_PROFILES = set(NECESSITY_WRITE_DELEGATION_STANDING["profiles"])
+STANDING_REVIEW_RECEIPT_KEYS = {
+    "schema_version", "run_id", "attempt_id",
+    "candidate_diff_digest", "reviewer_session_digest", "packet_digest",
+    "inheritance_evidence_digest", "inherited_turns",
+}
+STANDING_REVIEW_PACKET_KEYS = (
+    "run_id", "attempt_id", "candidate_diff_digest",
+    "reviewer_session_digest",
+)
+STANDING_DIAGNOSIS_PACKET_KEYS = STANDING_REVIEW_PACKET_KEYS + (
+    "purpose", "failed_handoff_digest", "basis_receipt_digest",
+)
+STANDING_DIAGNOSIS_RECEIPT_KEYS = STANDING_REVIEW_RECEIPT_KEYS | {
+    "purpose", "failed_handoff_digest", "basis_receipt_digest",
+}
+STANDING_DIAGNOSIS_EVIDENCE_KEYS = {
+    "handoff_digest", "receipt_digest", "reproduction_digest",
+    "diagnosis_result", "classification", "invariant_affected",
+}
+CONTROL_STANDING_EXECUTION_KEYS = {
+    "schema_version", "start_right_id", "state_path", "journal_path",
+    "genesis_digest", "genesis_header_digest", "event_count",
+    "event_chain_digest", "initial_reservations", "correction_reservations",
+    "closed", "accepted_commit", "physical", "pending_operation",
+    "environment_history",
+}
+
+
+def standing_start_right_id(task_id: str, task_revision_digest: str) -> str:
+    """The start right a standing admission reserves in the control
+    record: a fixed identity derived from the task identity and the
+    digest of the task's content revision, so the same task at the
+    same revision can be started once only, in any clone, and a later
+    revision of the same task carries a different right. The right
+    replaces the trial scheme's one-shot approval identity: nothing
+    is issued per start, and the reservation entry the record keeps
+    under this identity is what never reopens."""
+    return "standing-" + canonical_digest({
+        "task_id": task_id, "task_revision_digest": task_revision_digest,
+    }).removeprefix("sha256:")
+
+
+def validate_standing_acceptance(value: Any) -> dict[str, Any]:
+    """Validate one standing delegated-write acceptance record: the
+    per-task record the design binds at admission (design 5.3). The
+    record names the task and its content revision, the requester,
+    the decided specification and its decision basis, the target
+    commit at the start, the write scope, the acceptance conditions
+    and mandatory validation, the identity of the adopted policy, and
+    the owner-reserved decisions the task touches with their state.
+    The permission fields are judged against the standing permission
+    the adopted policy fixes, exactly as a trial record is judged
+    against the trial permission."""
+    record = cloud_exact(value, STANDING_ACCEPTANCE_KEYS,
+                         "standing delegated-write acceptance record")
+    reference = cloud_exact(record["work_reference"], {"type", "issue_number", "issue_url"},
+                            "standing work reference")
+    if reference["type"] != "issue":
+        raise StateError("standing work reference must be an issue")
+    if type(reference["issue_number"]) is not int or reference["issue_number"] <= 0:
+        raise StateError("standing work reference needs a positive issue number")
+    cloud_text(reference["issue_url"], "standing issue URL", 400)
+    if not ID_RE.fullmatch(record["task_id"]):
+        raise StateError("standing task identity is invalid")
+    require_digest(record["task_revision_digest"], "standing task revision")
+    cloud_text(record["specification"], "standing specification", 4000)
+    cloud_text(record["decision_basis"], "standing decision basis", 4000)
+    if not re.fullmatch(r"[0-9a-f]{40}", record["source_head"]):
+        raise StateError("standing source head must be one exact commit")
+    cloud_text(record["acceptance"], "standing acceptance condition", 4000)
+    trial_canonical_paths(record["write_scope"], "standing write scope")
+    if record["risk"] not in {"low", "medium"} or record["ambiguity"] not in {"low", "medium"}:
+        raise StateError("standing risk and ambiguity must both stay below high")
+    if type(record["tier"]) is not int or record["tier"] != 1:
+        raise StateError("standing delegated writes are Tier 1 only")
+    validation = cloud_exact(record["validation"], {"focused", "authoritative"},
+                             "standing validation commands")
+    for stage in ("focused", "authoritative"):
+        commands = validation[stage]
+        if not isinstance(commands, list) or not commands:
+            raise StateError("standing validation commands must be nonempty per stage")
+        for command in commands:
+            cloud_text(command, "standing validation command", 1000)
+    authority = cloud_exact(record["validation_authority"], {"rule_id", "scope", "scope_digest"},
+                            "standing validation authority")
+    cloud_text(authority["rule_id"], "validation authority rule", 400)
+    if authority["rule_id"] != TRIAL_AUTHORITY_RULE_ID:
+        raise StateError("standing validation authority rule is not the rule the adopted "
+                         "controller implements")
+    trial_canonical_paths(authority["scope"], "validation authority scope")
+    require_digest(authority["scope_digest"], "validation authority scope")
+    if authority["scope_digest"] != canonical_digest(
+            {"rule_id": authority["rule_id"], "scope": authority["scope"]}):
+        raise StateError("validation authority scope digest differs from its recorded scope")
+    identity = cloud_exact(record["policy_identity"], STANDING_POLICY_IDENTITY_KEYS,
+                           "standing adopted policy identity")
+    if identity["policy_version"] != NECESSITY_POLICY_VERSION_3:
+        raise StateError("standing acceptance must name the adopted necessity-3 policy")
+    require_digest(identity["policy_digest"], "standing adopted policy")
+    decisions = record["owner_decisions"]
+    if not isinstance(decisions, list):
+        raise StateError("standing owner-reserved decisions must be a list")
+    seen_kinds: set[str] = set()
+    for decision in decisions:
+        cloud_exact(decision, STANDING_OWNER_DECISION_KEYS,
+                    "standing owner-reserved decision")
+        if decision["kind"] not in STANDING_OWNER_DECISION_KINDS:
+            raise StateError("standing owner-reserved decision kind is unsupported")
+        if decision["kind"] in seen_kinds:
+            raise StateError("standing owner-reserved decisions repeat a kind")
+        seen_kinds.add(decision["kind"])
+        if decision["status"] not in {"decided", "pending"}:
+            raise StateError("standing owner-reserved decision state is unsupported")
+    if record["backend"] != "codex" or record["profile"] not in STANDING_PROFILES:
+        raise StateError("standing backend/profile is outside the admitted standing permission")
+    require_digest(record["profile_config_digest"], "standing profile configuration")
+    if record["validation_route"] != NECESSITY_WRITE_DELEGATION_STANDING["validation_route"]:
+        raise StateError("standing validation route is outside the admitted standing permission")
+    if record["candidate_attempts"] != NECESSITY_WRITE_DELEGATION_STANDING["candidate_attempts"]:
+        raise StateError("standing candidate attempts are outside the admitted standing permission")
+    return record
+
+
+def standing_projection(value: Any) -> dict[str, Any]:
+    cloud_exact(value, STANDING_STATE_KEYS, "standing delegated-write projection")
+    if (type(value["schema_version"]) is not int or value["schema_version"] != STANDING_SCHEMA_VERSION
+            or value["implementation_mode"] != "candidate"
+            or value["state"] not in {"active", "accepted"}):
+        raise StateError("invalid standing delegated-write mode or state")
+    if not ID_RE.fullmatch(value["run_id"]):
+        raise StateError("invalid standing delegated-write run identity")
+    if not re.fullmatch(r"[0-9a-f]{40}", value["source_head"]):
+        raise StateError("invalid standing delegated-write source commit")
+    reference = cloud_exact(value["work_reference"], {"type", "issue_number", "issue_url"},
+                            "standing work reference")
+    if reference["type"] != "issue" or type(reference["issue_number"]) is not int \
+            or reference["issue_number"] <= 0:
+        raise StateError("invalid standing delegated-write work reference")
+    cloud_exact(value["execution_policy"], {"path", "commit", "digest", "value", "repository_digest"},
+                "standing bound policy")
+    require_digest(value["execution_policy"]["digest"], "standing bound policy digest")
+    if value["execution_policy"]["value"].get("policy_version") != NECESSITY_POLICY_VERSION_3:
+        raise StateError("standing delegated write requires the necessity-3 policy")
+    validate_standing_write_delegation(value["execution_policy"]["value"].get("write_delegation"))
+    binding = cloud_exact(value["standing"], STANDING_BINDING_KEYS, "standing binding")
+    if not ID_RE.fullmatch(binding["task_id"]):
+        raise StateError("invalid standing task identity")
+    require_digest(binding["task_revision_digest"], "standing task revision")
+    if binding["start_right_id"] != standing_start_right_id(
+            binding["task_id"], binding["task_revision_digest"]):
+        raise StateError("standing start right does not match its task and revision")
+    if not STANDING_ACCEPTANCE_PATH_RE.fullmatch(binding["acceptance_path"]):
+        raise StateError("invalid standing acceptance record path")
+    require_digest(binding["acceptance_record_digest"], "standing acceptance record")
+    if not re.fullmatch(r"[0-9a-f]{40}", binding["acceptance_publication_commit"]):
+        raise StateError("invalid standing acceptance publication commit")
+    if not re.fullmatch(r"[0-9a-f]{40}", binding["acceptance_source_head"]):
+        raise StateError("invalid standing acceptance source head")
+    for key in ("specification_digest", "decision_basis_digest", "acceptance_condition_digest",
+                "write_scope_digest", "validation_authority_scope_digest",
+                "validation_authority_floor_digest", "profile_config_digest"):
+        require_digest(binding[key], key)
+    cloud_exact(binding["validation_commands"], {"focused", "authoritative"},
+                "standing validation commands")
+    if binding["profile"] not in STANDING_PROFILES or binding["backend"] != "codex" \
+            or binding["validation_route"] != NECESSITY_WRITE_DELEGATION_STANDING["validation_route"]:
+        raise StateError("standing binding is outside the admitted standing permission")
+    cloud_exact(value["journal"], {"path", "path_digest", "store_id", "device", "inode", "event_count"},
+                "standing journal")
+    require_digest(value["journal"]["path_digest"], "standing journal path")
+    require_digest(value["journal"]["store_id"], "standing journal store")
+    for key in ("device", "inode", "event_count"):
+        if type(value["journal"][key]) is not int or value["journal"][key] < 0:
+            raise StateError("standing journal identity/count must be nonnegative integers")
+    work = cloud_exact(value["current_work"], STANDING_WORK_KEYS, "standing current work")
+    cloud_exact(work["reservations"], {"initial", "correction"}, "standing reservations")
+    for key in ("initial", "correction"):
+        if type(work["reservations"][key]) is not int or work["reservations"][key] not in (0, 1):
+            raise StateError("standing reservations are bounded single slots")
+    if type(work["environment_retries"]) is not int or work["environment_retries"] < 0:
+        raise StateError("standing environment retry count must be a nonnegative integer")
+    if type(work["ready_to_apply"]) is not bool:
+        raise StateError("standing ready flag must be boolean")
+    if type(work["diagnosis_hold"]) is not bool:
+        raise StateError("standing diagnosis hold must be boolean")
+    if work["diagnosis_outcome"] not in {None, "repair_required", "replan_required"}:
+        raise StateError("standing diagnosis outcome is unsupported")
+    if work["diagnosis_hold"] and work["diagnosis_outcome"] is not None:
+        raise StateError("standing diagnosis hold and outcome cannot both be set")
+    if work["accepted_commit"] is not None and not re.fullmatch(r"[0-9a-f]{40}", work["accepted_commit"]):
+        raise StateError("standing accepted commit must be one exact commit")
+    require_digest(value["genesis_digest"], "standing genesis")
+    require_digest(value["event_chain_digest"], "standing event chain")
+    if type(value["last_monotonic_ns"]) is not int or value["last_monotonic_ns"] < 0:
+        raise StateError("standing monotonic observation must be a nonnegative integer")
+    return value
+
+
+def control_confirm_standing_position(root: Path, path: Path, state: dict[str, Any], *,
+                                      header_raw: bytes) -> None:
+    """Confirm a replayed standing execution against the control
+    record: the standing counterpart of the trial position check,
+    binding the genesis, the event position, the reservation
+    counters and the closure to the record, with the start right in
+    place of the trial approval identity."""
+    _record_path, record = control_read_record(root)
+    entry = record["executions"].get(state["run_id"])
+    if entry is None:
+        raise StateError(
+            "standing execution is not registered in the execution control record")
+    work = state["current_work"]
+    reservations = work["reservations"]
+    closed = standing_terminal(state)
+    if (entry.get("schema_version") != STANDING_SCHEMA_VERSION
+            or entry["start_right_id"] != state["standing"]["start_right_id"]
+            or entry["state_path"] != str(path)
+            or entry["journal_path"] != state["journal"]["path"]
+            or entry["genesis_digest"] != state["genesis_digest"]
+            or entry["genesis_header_digest"] != digest(header_raw)
+            or entry["event_count"] != state["journal"]["event_count"]
+            or entry["event_chain_digest"] != state["event_chain_digest"]
+            or entry["initial_reservations"] != reservations["initial"]
+            or entry["correction_reservations"] != reservations["correction"]
+            or entry["accepted_commit"] != work["accepted_commit"]):
+        raise StateError(
+            "standing position disagrees with the execution control record; "
+            "the record may have been rolled back or the journal replaced")
+    reservation = record["reservations"].get(entry["start_right_id"])
+    if (reservation is None or reservation["run_id"] != state["run_id"]
+            or reservation["state_path"] != str(path)
+            or reservation["genesis_digest"] != state["genesis_digest"]
+            or (reservation["closed"] and not closed)
+            or (entry["closed"] and not closed)):
+        raise StateError(
+            "standing start right disagrees with the execution control record")
+
+
+def control_register_standing_start(root: Path, start_right_id: str, *, run_id: str,
+                                    state_path: str, genesis_digest: str,
+                                    start_payload: bytes | None = None) -> None:
+    """Reserve one start right and register one standing execution.
+
+    The reservation entry keeps the trial reservation's shape under
+    the start right's identity, so the record's rule that an open
+    reservation blocks every other delegated start applies to
+    standing executions and trials alike, in both directions. A
+    start right already present is consumed for good: the same task
+    at the same content revision never starts again, in this clone
+    or any other."""
+    path, record = control_read_record(root)
+    control_refuse_prepared_migration(record)
+    if run_id in record["executions"]:
+        raise StateError("standing run identity is already registered; "
+                         "execution records are never replaced")
+    if start_right_id in record["reservations"]:
+        raise StateError("standing start right is already consumed; start rights never reopen")
+    if any(not entry["closed"] for entry in record["reservations"].values()):
+        raise StateError("another delegated-write execution remains active")
+    pending = None
+    if start_payload is not None:
+        operation_id = "standing-start:" + run_id
+        payload_digest = control_write_pending_payload(
+            path, run_id, operation_id, start_payload)
+        pending = {
+            "operation_id": operation_id,
+            "kind": "standing_start",
+            "from_event_count": 0,
+            "expected_event_count": 0,
+            "expected_event_chain_digest": genesis_digest,
+            "payload_digest": payload_digest,
+        }
+    record["reservations"][start_right_id] = {
+        "run_id": run_id, "state_path": state_path,
+        "genesis_digest": genesis_digest, "closed": False}
+    record["executions"][run_id] = {
+        "schema_version": STANDING_SCHEMA_VERSION,
+        "start_right_id": start_right_id,
+        "state_path": state_path,
+        "journal_path": str(Path(state_path).with_name(
+            Path(state_path).name + ".events.jsonl")),
+        "genesis_digest": genesis_digest,
+        "genesis_header_digest": None,
+        "event_count": 0,
+        "event_chain_digest": genesis_digest,
+        "initial_reservations": 0,
+        "correction_reservations": 0,
+        "closed": False,
+        "accepted_commit": None,
+        "physical": None,
+        "pending_operation": pending,
+        "environment_history": [],
+    }
+    control_write_record(path, record)
+
+
+def control_confirm_standing_genesis(root: Path, state: dict[str, Any], *,
+                                     header_raw: bytes, journal_info: os.stat_result) -> None:
+    """Fix a fresh standing execution's genesis binding into the
+    control record, as the trial genesis confirmation does for a
+    trial: once, at the end of standing initialisation, after the
+    journal and the published state exist."""
+    path, record = control_read_record(root)
+    entry = record["executions"].get(state["run_id"])
+    if entry is None:
+        raise StateError("standing execution is missing from the control record")
+    if entry["physical"] is not None or entry["genesis_header_digest"] is not None:
+        raise StateError("standing genesis is already confirmed in the control record")
+    entry["genesis_header_digest"] = digest(header_raw)
+    entry["physical"] = {
+        "boot_id": current_boot_id(),
+        "device": journal_info.st_dev,
+        "inode": journal_info.st_ino,
+    }
+    entry["event_count"] = state["journal"]["event_count"]
+    entry["event_chain_digest"] = state["event_chain_digest"]
+    pending = entry["pending_operation"]
+    entry["pending_operation"] = None
+    control_write_record(path, record)
+    if pending is not None:
+        control_delete_pending_payload(
+            path, state["run_id"], pending["operation_id"])
+
+
+def control_sync_standing_execution(record: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    """Refresh one standing execution entry from a fully replayed
+    standing state, as the trial sync does for a trial."""
+    entry = record["executions"].get(state["run_id"])
+    if entry is None:
+        raise StateError("standing execution is missing from the control record")
+    work = state["current_work"]
+    entry["event_count"] = state["journal"]["event_count"]
+    entry["event_chain_digest"] = state["event_chain_digest"]
+    reservations = work["reservations"]
+    entry["initial_reservations"] = reservations["initial"]
+    entry["correction_reservations"] = reservations["correction"]
+    entry["accepted_commit"] = work["accepted_commit"]
+    entry["closed"] = standing_terminal(state)
+    return entry
+
+
+def control_close_terminal_standing_reservation(record: dict[str, Any],
+                                                state: dict[str, Any]) -> None:
+    """Close a terminal standing execution's start-right reservation
+    inside the same record commit that confirms the terminal
+    position, as the trial closure does for a trial reservation."""
+    if not standing_terminal(state):
+        return
+    reservation = record["reservations"].get(state["standing"]["start_right_id"])
+    if reservation is not None:
+        reservation["closed"] = True
+def standing_initial_work() -> dict[str, Any]:
+    return {"reservations": {"initial": 0, "correction": 0}, "open_attempt": None,
+            "candidate": None, "review": None, "validation_handoff": None,
+            "environment_retries": 0,
+            "ready_to_apply": False, "closed": None, "accepted_commit": None,
+            "diagnosis_hold": False, "diagnosis_outcome": None, "diagnosis": None}
+
+
+def standing_prefix_matches_stored(prefix: dict[str, Any] | None,
+                                stored: dict[str, Any]) -> bool:
+    """Whether a replayed journal prefix matches the retained projection.
+
+    The comparison is exact, with one bounded exception for the shape a
+    projection published before the diagnosis receipt accumulation
+    (Issue #268) took: that projection's current diagnosis reference
+    carries no ``prior_receipt_digests``, while replaying its journal
+    under the current fold adds the accumulated earlier receipts. The
+    exception applies only when the stored reference lacks the key,
+    the replayed reference carries a nonempty list of digests under
+    it, and removing that one key from a copy of the replayed prefix
+    makes the two projections identical as canonical bytes — so a
+    stored value of any other shape, a difference anywhere else, and
+    type differences the Python equality would hide all still refuse.
+    The stored projection itself is never modified here: the state a
+    successful read returns is the replayed one, accumulation
+    included, so the consumed-receipt check keeps its full set and
+    the next append publishes the current shape.
+    """
+    if prefix is None:
+        return False
+    if necessity_bytes(prefix) == necessity_bytes(stored):
+        return True
+    replayed = prefix["current_work"].get("diagnosis")
+    retained = stored["current_work"].get("diagnosis")
+    if not isinstance(replayed, dict) or not isinstance(retained, dict):
+        return False
+    if "prior_receipt_digests" in retained:
+        return False
+    accumulated = replayed.get("prior_receipt_digests")
+    if not isinstance(accumulated, list) or not accumulated:
+        return False
+    try:
+        for item in accumulated:
+            require_digest(item, "standing diagnosis prior receipt")
+    except StateError:
+        return False
+    adjusted = json.loads(json.dumps(prefix))
+    del adjusted["current_work"]["diagnosis"]["prior_receipt_digests"]
+    return necessity_bytes(adjusted) == necessity_bytes(stored)
+
+
+def standing_terminal(state: dict[str, Any]) -> bool:
+    """Whether a standing state records a terminal outcome.
+
+    The state value itself only ever reads active or accepted, so a
+    closure outcome is read from the recorded attempt closure:
+    acceptance, a rejected closure and a scheme-redesign closure are
+    the terminal outcomes. A scheme-redesign closure consumes the
+    approval like any terminal outcome: the reservation closes with
+    it and the standing leaves the current execution.
+    """
+    if state["state"] == "accepted":
+        return True
+    closed = state["current_work"]["closed"]
+    return closed is not None and closed["evidence"]["outcome"] in {
+        "rejected", "aborted_scheme_redesign"}
+
+
+def standing_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
+    cloud_exact(event, NECESSITY_EVENT_KEYS, "delegated-write standing event")
+    journal = state["journal"]
+    if (type(event["schema_version"]) is not int or event["schema_version"] != STANDING_SCHEMA_VERSION
+            or type(event["sequence"]) is not int or event["sequence"] != journal["event_count"] + 1
+            or not ID_RE.fullmatch(event["event_id"])
+            or event["event_type"] not in STANDING_EVENT_TYPES
+            or event["previous_event_digest"] != state["event_chain_digest"]
+            or type(event["monotonic_ns"]) is not int or event["monotonic_ns"] <= state["last_monotonic_ns"]):
+        raise StateError("standing event identity, order or hash predecessor is invalid")
+    require_digest(event["target_digest"], "standing target", allow_empty=True)
+    if (type(event["elapsed_seconds"]) not in (int, float)
+            or not math.isfinite(event["elapsed_seconds"]) or event["elapsed_seconds"] < 0):
+        raise StateError("standing elapsed observation must be finite and nonnegative")
+    if event["event_digest"] != canonical_digest({key: item for key, item in event.items()
+                                                  if key != "event_digest"}):
+        raise StateError("standing event digest differs from its actual bytes")
+    work = state["current_work"]
+    if work["accepted_commit"] is not None:
+        raise StateError("accepted delegated-write standing is closed")
+    kind, evidence = event["event_type"], event["evidence"]
+    reference = {"event_digest": event["event_digest"], "target_digest": event["target_digest"],
+                 "sequence": event["sequence"], "evidence": evidence}
+    if kind == "delegated_attempt_reserved":
+        cloud_exact(evidence, {"attempt_id", "kind", "basis_digest"}, "standing attempt reservation")
+        if not ID_RE.fullmatch(evidence["attempt_id"]):
+            raise StateError("standing attempt identity is invalid")
+        if work["open_attempt"] is not None or (work["closed"] is not None
+                and work["closed"]["evidence"]["outcome"] != "correction_requested"):
+            raise StateError("standing already holds an open or finally closed attempt")
+        if evidence["kind"] == "initial":
+            if work["reservations"]["initial"] or evidence["basis_digest"] != "":
+                raise StateError("initial standing attempt is already reserved or carries a basis")
+            work["reservations"]["initial"] = 1
+        elif evidence["kind"] == "correction":
+            if (work["reservations"]["correction"] or work["candidate"] is None
+                    or work["closed"] is None
+                    or evidence["basis_digest"] != work["closed"]["event_digest"]):
+                raise StateError("correction attempt needs the closed correction request it answers")
+            if work["diagnosis_hold"] or work["diagnosis_outcome"] == "replan_required":
+                raise StateError("correction waits for a confirmed diagnosis that "
+                                 "classifies the failure as repairable")
+            work["reservations"]["correction"] = 1
+            # A correction supersedes the previous candidate: its review,
+            # handoff and ready decision no longer apply, so the previous
+            # candidate cannot be applied or accepted while the
+            # correction attempt is live or after it lands.
+            work["review"] = None
+            work["validation_handoff"] = None
+            work["ready_to_apply"] = False
+        else:
+            raise StateError("unsupported standing attempt kind")
+        work["open_attempt"] = {"attempt_id": evidence["attempt_id"], "kind": evidence["kind"],
+                                "stage": "reserved", "completion_digest": None}
+        work["closed"] = None
+    elif kind == "delegated_attempt_started":
+        cloud_exact(evidence, {"attempt_id"}, "standing attempt start")
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] or attempt["stage"] != "reserved":
+            raise StateError("standing attempt start does not match the reserved attempt")
+        attempt["stage"] = "started"
+    elif kind == "delegated_worker_finished":
+        cloud_exact(evidence, {"attempt_id", "completion_digest"}, "standing worker completion")
+        require_digest(evidence["completion_digest"], "standing worker completion")
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] or attempt["stage"] != "started":
+            raise StateError("standing worker completion does not match the started attempt")
+        attempt["stage"] = "finished"
+        attempt["completion_digest"] = evidence["completion_digest"]
+    elif kind == "delegated_attempt_reservation_cancelled":
+        cloud_exact(evidence, {"attempt_id", "reason"},
+                    "standing attempt reservation cancellation")
+        cloud_text(evidence["reason"], "standing attempt reservation cancellation reason", 4000)
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] \
+                or attempt["stage"] != "reserved":
+            raise StateError("standing reservation cancellation does not match "
+                             "the reserved attempt")
+        # The cancellation ends an attempt whose worker never started:
+        # the parent records it only after confirming the launch failed
+        # or was aborted, never from the recorded stage alone, because
+        # a worker may already be running without a start record. The
+        # reservation stays consumed — the approval it spent is not
+        # returned — and the diagnosis record and the environment retry
+        # count are untouched. A correction attempt's cancellation also
+        # drops the superseded candidate it left standing, together with
+        # its review, handoff and ready decision, so the replaced
+        # candidate cannot be reviewed, validated or applied after the
+        # correction that replaced it is gone; the invalidation lives
+        # only in this event, so replaying a correction reservation
+        # recorded before this event type existed is unchanged.
+        work["open_attempt"] = None
+        work["candidate"] = None
+        work["review"] = None
+        work["validation_handoff"] = None
+        work["ready_to_apply"] = False
+    elif kind == "candidate_received":
+        cloud_exact(evidence, {"attempt_id", "paths", "diff_digest", "result_state_digest"},
+                    "standing candidate")
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] or attempt["stage"] != "finished":
+            raise StateError("standing candidate does not match the finished attempt")
+        trial_canonical_paths(evidence["paths"], "standing candidate paths")
+        require_digest(evidence["diff_digest"], "standing candidate diff")
+        require_digest(evidence["result_state_digest"], "standing candidate result state")
+        work["candidate"] = {"attempt_id": evidence["attempt_id"], "paths": evidence["paths"],
+                             "diff_digest": evidence["diff_digest"],
+                             "result_state_digest": evidence["result_state_digest"]}
+        work["open_attempt"] = None
+        work["review"] = None
+        work["validation_handoff"] = None
+        work["environment_retries"] = 0
+        work["ready_to_apply"] = False
+        work["diagnosis_hold"] = False
+        work["diagnosis_outcome"] = None
+        work["diagnosis"] = None
+    elif kind == "parent_review":
+        cloud_exact(evidence, {"receipt_digest", "manifest_digest", "finding_severities"},
+                    "standing parent review")
+        require_digest(evidence["receipt_digest"], "standing review receipt")
+        require_digest(evidence["manifest_digest"], "standing review manifest")
+        findings = evidence["finding_severities"]
+        if (not isinstance(findings, list)
+                or findings != [item for item in REVIEW_VERDICT_SEVERITIES if item in findings]
+                or any(item not in REVIEW_VERDICT_SEVERITIES for item in findings)):
+            raise StateError("invalid standing review findings")
+        if work["candidate"] is None or work["review"] is not None:
+            raise StateError("standing review requires one unreviewed candidate")
+        if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+            raise StateError("standing is stopped for diagnosis; review waits for its outcome")
+        work["review"] = reference
+    elif kind == "validation_handoff_recorded":
+        cloud_exact(evidence, {"handoff_id", "runner", "diff_digest", "base_head", "preflight_passed",
+                               "commands", "failure_classification", "attestation_digest"},
+                    "standing validation handoff")
+        if not ID_RE.fullmatch(evidence["handoff_id"]):
+            raise StateError("standing handoff identity is invalid")
+        cloud_text(evidence["runner"], "standing validation runner", 400)
+        require_digest(evidence["attestation_digest"], "standing handoff attestation")
+        candidate = work["candidate"]
+        if candidate is None or evidence["diff_digest"] != candidate["diff_digest"]:
+            raise StateError("standing handoff does not bind the current candidate")
+        if work["closed"] is not None:
+            # A closure ends handoff recording for this candidate: a
+            # failure arriving after the applied closure cannot latch
+            # the diagnosis hold behind the closure's back, and no
+            # handoff replaces the one an application was based on.
+            # A correction candidate reopens recording only after its
+            # reservation clears the previous closure.
+            raise StateError("standing handoff requires an unclosed standing")
+        if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+            raise StateError("standing is stopped for diagnosis; a content-failed candidate "
+                             "cannot be revalidated or replaced by a later handoff")
+        if evidence["base_head"] != state["source_head"]:
+            raise StateError("standing handoff base differs from the standing source head")
+        if type(evidence["preflight_passed"]) is not bool:
+            raise StateError("standing handoff preflight result must be boolean")
+        commands = evidence["commands"]
+        if not isinstance(commands, list) or (not commands and evidence["preflight_passed"]):
+            raise StateError("standing handoff must record its validation commands")
+        for command in commands:
+            cloud_exact(command, {"command", "exit_code", "output_digest"}, "standing handoff command")
+            cloud_text(command["command"], "standing handoff command", 1000)
+            if type(command["exit_code"]) is not int:
+                raise StateError("standing handoff exit code must be an integer")
+            require_digest(command["output_digest"], "standing handoff command output")
+        expected = state["standing"]["validation_commands"]
+        admitted = expected["focused"] + expected["authoritative"]
+        actual = [item["command"] for item in commands]
+        if actual != admitted[:len(actual)]:
+            raise StateError("standing handoff commands are not the admitted validation prefix")
+        if commands and commands[-1]["exit_code"] == 0 and actual != admitted:
+            raise StateError("standing handoff stops early after a passing command")
+        if evidence["failure_classification"] not in {"none", "content", "environment"}:
+            raise StateError("standing handoff failure classification is unsupported")
+        if evidence["failure_classification"] == "none" and (
+                actual != admitted or any(item["exit_code"] != 0 for item in commands)):
+            raise StateError("standing handoff records no failure but its commands did not all pass")
+        # An environment failure permits exactly one retry from the
+        # preflight for the same candidate: the first environment
+        # failure and its single retry may each be recorded, and once
+        # both are spent no further handoff is recorded for this
+        # candidate, so validation cannot continue past the allowance
+        # by replacing the latest handoff. The counter therefore
+        # counts both slots: the environment failure itself, and the
+        # one retry that follows it, whatever the retry's outcome —
+        # a passing retry has still spent the allowance.
+        if work["environment_retries"] >= 2:
+            raise StateError("standing environment validation retry allowance is exhausted")
+        if evidence["failure_classification"] == "environment" or work["environment_retries"]:
+            work["environment_retries"] += 1
+        if evidence["failure_classification"] == "content":
+            # An authoritative content failure latches the diagnosis
+            # hold: until a confirmed diagnosis classifies the failure,
+            # no further handoff, review, correction or application is
+            # recorded for this candidate, so a later passing handoff
+            # cannot replace the failure without diagnosis.
+            work["diagnosis_hold"] = True
+        work["validation_handoff"] = reference
+        # A newly recorded handoff supersedes the one the ready
+        # decision was based on: the candidate is not applicable
+        # again until a fresh ready decision follows this handoff.
+        work["ready_to_apply"] = False
+    elif kind == "failure_diagnosis":
+        # The evidence either carries the basis receipt digest the
+        # diagnosis packet bound, or — for a diagnosis recorded
+        # before that binding existed — carries no basis field at
+        # all; the earlier shape folds exactly as it did when it was
+        # recorded, so a retained history replays unchanged. When
+        # the field is present the fold verifies it against the
+        # basis the folded work records at this point, which is the
+        # same value the recording checked the receipt's packet
+        # against, so replay re-verifies the diagnosis binding.
+        if set(evidence) == STANDING_DIAGNOSIS_EVIDENCE_KEYS | {"basis_receipt_digest"}:
+            require_digest(evidence["basis_receipt_digest"],
+                           "standing diagnosis basis receipt", allow_empty=True)
+            if evidence["basis_receipt_digest"] != standing_diagnosis_basis_digest(work):
+                raise StateError(
+                    "standing diagnosis does not bind the diagnosis basis receipt")
+        else:
+            cloud_exact(evidence, STANDING_DIAGNOSIS_EVIDENCE_KEYS,
+                        "standing failure diagnosis")
+        if not work["diagnosis_hold"] or work["validation_handoff"] is None:
+            raise StateError("standing diagnosis requires a latched content failure")
+        if work["closed"] is not None:
+            raise StateError("standing diagnosis requires an unclosed standing")
+        if evidence["handoff_digest"] != work["validation_handoff"]["event_digest"]:
+            raise StateError("standing diagnosis does not bind the recorded failing handoff")
+        require_digest(evidence["receipt_digest"], "standing diagnosis review receipt")
+        # The diagnosis must come from a fresh independent review run
+        # after the failure: reusing the pre-failure parent review's
+        # receipt, or an earlier diagnosis's receipt, releases nothing,
+        # mirroring the retained-diagnosis receipt freshness rule of
+        # the schema 8 cloud fold.
+        if (work["review"] is not None
+                and evidence["receipt_digest"] == work["review"]["evidence"]["receipt_digest"]):
+            raise StateError("standing diagnosis reuses the pre-failure parent review receipt")
+        if work["diagnosis"] is not None:
+            # The comparison covers every diagnosis receipt already
+            # consumed for this candidate, not only the latest: the
+            # diagnosis reference accumulates the earlier receipts as
+            # each diagnosis is folded (see the end of this branch),
+            # so replaying the journal reproduces the same set.
+            consumed = {work["diagnosis"]["evidence"]["receipt_digest"]}
+            consumed.update(work["diagnosis"].get("prior_receipt_digests", []))
+            if evidence["receipt_digest"] in consumed:
+                raise StateError("standing diagnosis reuses an earlier diagnosis receipt")
+        require_digest(evidence["reproduction_digest"], "standing diagnosis reproduction")
+        if evidence["diagnosis_result"] not in {"confirmed", "inconclusive", "disputed"}:
+            raise StateError("standing diagnosis result is unsupported")
+        if type(evidence["invariant_affected"]) is not bool:
+            raise StateError("standing diagnosis invariant finding must be boolean")
+        if evidence["diagnosis_result"] == "confirmed":
+            if not evidence["invariant_affected"]:
+                raise StateError("confirmed standing diagnosis must identify the affected invariant")
+            if evidence["classification"] not in {"repair_required", "replan_required"}:
+                raise StateError("confirmed standing diagnosis must classify the failure")
+            work["diagnosis_hold"] = False
+            work["diagnosis_outcome"] = evidence["classification"]
+        else:
+            if evidence["invariant_affected"] or evidence["classification"] != "none":
+                raise StateError("unconfirmed standing diagnosis cannot claim an invariant "
+                                 "or a classification")
+        if work["diagnosis"] is not None:
+            # Accumulate the superseded diagnosis's receipt into the
+            # new reference, so the freshness check above compares a
+            # later diagnosis against every earlier one. The list is
+            # added only when an earlier diagnosis exists, so a first
+            # diagnosis folds to exactly the reference the earlier
+            # form produced and a history with at most one diagnosis
+            # replays unchanged.
+            reference["prior_receipt_digests"] = [
+                *work["diagnosis"].get("prior_receipt_digests", []),
+                work["diagnosis"]["evidence"]["receipt_digest"]]
+        work["diagnosis"] = reference
+    elif kind == "candidate_ready_to_apply":
+        cloud_exact(evidence, {"diff_digest"}, "standing ready decision")
+        if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+            raise StateError("standing is stopped for diagnosis; no ready decision follows "
+                             "a content failure without a correction candidate")
+        candidate, review, handoff = work["candidate"], work["review"], work["validation_handoff"]
+        if candidate is None or evidence["diff_digest"] != candidate["diff_digest"]:
+            raise StateError("ready decision does not bind the current candidate")
+        if review is None or review["evidence"]["finding_severities"] != []:
+            raise StateError("ready decision requires a finding-free parent review")
+        if (handoff is None or handoff["evidence"]["failure_classification"] != "none"
+                or not handoff["evidence"]["preflight_passed"]
+                or any(item["exit_code"] != 0 for item in handoff["evidence"]["commands"])):
+            raise StateError("ready decision requires a passing recorded validation handoff")
+        work["ready_to_apply"] = True
+    elif kind == "delegated_attempt_closed":
+        if isinstance(evidence, dict) and evidence.get("outcome") == "aborted_scheme_redesign":
+            # A scheme-redesign closure carries its reason as text:
+            # the closure records why the admitted scheme was retired,
+            # so a later reader can tell a redesign stop from a
+            # rejection of the candidate itself.
+            cloud_exact(evidence, {"outcome", "reason"}, "standing attempt closure")
+            cloud_text(evidence["reason"], "standing scheme-redesign closure reason", 4000)
+        else:
+            cloud_exact(evidence, {"outcome"}, "standing attempt closure")
+        if evidence["outcome"] not in {"rejected", "correction_requested", "applied",
+                                        "aborted_scheme_redesign"}:
+            raise StateError("unsupported standing closure outcome")
+        if work["closed"] is not None:
+            raise StateError("standing attempt is already closed")
+        if evidence["outcome"] == "correction_requested":
+            if work["candidate"] is None or work["reservations"]["correction"]:
+                raise StateError("correction request requires a candidate and an unused correction slot")
+            if work["open_attempt"] is not None:
+                raise StateError("correction request requires no live attempt")
+            if work["diagnosis_hold"] or work["diagnosis_outcome"] == "replan_required":
+                raise StateError("correction request waits for a confirmed diagnosis that "
+                                 "classifies the failure as repairable")
+        elif evidence["outcome"] == "applied":
+            if work["open_attempt"] is not None:
+                raise StateError("application requires no live attempt")
+            if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+                raise StateError("application is stopped while a content failure "
+                                 "awaits or follows diagnosis")
+            if not work["ready_to_apply"]:
+                raise StateError("application requires the ready decision")
+        elif evidence["outcome"] == "aborted_scheme_redesign":
+            if work["open_attempt"] is not None and work["open_attempt"]["stage"] != "finished":
+                raise StateError("scheme-redesign closure requires no live attempt")
+            if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+                raise StateError("scheme-redesign closure is stopped while a content failure "
+                                 "awaits or follows diagnosis")
+        elif work["open_attempt"] is not None and work["open_attempt"]["stage"] != "finished":
+            raise StateError("rejection requires no live attempt")
+        work["open_attempt"] = None
+        work["closed"] = reference
+    elif kind == "implementation_accepted":
+        cloud_exact(evidence, {"commit"}, "standing implementation acceptance")
+        if not re.fullmatch(r"[0-9a-f]{40}", evidence["commit"]):
+            raise StateError("standing acceptance must bind one exact commit")
+        if work["closed"] is None or work["closed"]["evidence"]["outcome"] != "applied":
+            raise StateError("standing acceptance requires the applied closure")
+        # Acceptance rechecks the gates as they stand now, not only
+        # as they stood at the applied closure: a diagnosis hold
+        # latched, a diagnosis outcome recorded, a ready decision
+        # superseded or a non-passing latest handoff each refuse
+        # acceptance, so an authoritative failure recorded after
+        # application cannot be followed by successful completion.
+        if work["diagnosis_hold"] or work["diagnosis_outcome"] is not None:
+            raise StateError("standing acceptance is stopped while a content failure "
+                             "awaits or follows diagnosis")
+        if not work["ready_to_apply"]:
+            raise StateError("standing acceptance requires the standing ready decision")
+        handoff = work["validation_handoff"]
+        if (handoff is None or handoff["evidence"]["failure_classification"] != "none"
+                or not handoff["evidence"]["preflight_passed"]
+                or any(item["exit_code"] != 0 for item in handoff["evidence"]["commands"])):
+            raise StateError("standing acceptance requires a passing recorded validation handoff")
+        work["accepted_commit"] = evidence["commit"]
+        state["state"] = "accepted"
+    state["journal"]["event_count"] += 1
+    state["event_chain_digest"] = event["event_digest"]
+    state["last_monotonic_ns"] = event["monotonic_ns"]
+
+
+def standing_publish(path: Path, state: dict[str, Any]) -> None:
+    standing_projection(state)
+    raw = necessity_bytes(state)
+    if len(raw) > EXECUTION_STATE_MAX_BYTES:
+        raise StateError("delegated-write standing projection exceeds its bound")
+    atomic_write_private_bytes(path, raw, create_new=False)
+
+
+def standing_read_state(path: Path, stored: dict[str, Any], *, root: Path | None = None,
+                     pending_event_id: str | None = None,
+                     published_may_be_missing: bool = False,
+                     snapshot_event_count: int | None = None) -> tuple[dict[str, Any], str]:
+    standing_projection(stored)
+    journal_path = Path(stored["journal"]["path"])
+    if (str(journal_path) != str(path.with_name(path.name + ".events.jsonl").absolute())
+            or stored["journal"]["path_digest"] != digest(str(journal_path))):
+        raise StateError("standing journal is relocated or unbound")
+    reject_symlink_ancestors(journal_path, include_target=True)
+    descriptor = os.open(journal_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(descriptor)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1
+                or stat.S_IMODE(before.st_mode) != 0o600):
+            raise StateError("standing journal identity or permissions changed")
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            first = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
+            if len(first) > NECESSITY_EVENT_MAX_BYTES or not first.endswith(b"\n"):
+                raise StateError("standing journal header is truncated or oversized")
+            header = cloud_exact(cloud_json(first), {"record_type", "genesis"}, "standing journal header")
+            if header["record_type"] != "delegated_write_standing_journal" or necessity_bytes(header) != first:
+                raise StateError("standing journal header is noncanonical")
+            state = standing_projection(header["genesis"])
+            if (state["journal"]["event_count"] != 0 or state["current_work"] != standing_initial_work()
+                    or {k: state[k] for k in STANDING_IDENTITY_KEYS} != {k: stored[k] for k in STANDING_IDENTITY_KEYS}
+                    or state["genesis_digest"] != canonical_digest(
+                        {k: state[k] for k in STANDING_IDENTITY_KEYS}
+                        | {"store_id": state["journal"]["store_id"]})):
+                raise StateError("standing journal genesis differs from its bound execution")
+            published = stored["journal"]["event_count"]
+            # The snapshot position is bounded by the journal this
+            # read actually replays, not by the published count: an
+            # append interrupted before publication leaves the
+            # journal ahead of the published state, and a confirmed
+            # position may sit in that ahead part. Reachability
+            # during the replay below is what refuses a position
+            # outside the journal.
+            if snapshot_event_count is not None and (
+                    not isinstance(snapshot_event_count, int)
+                    or isinstance(snapshot_event_count, bool)
+                    or snapshot_event_count < 0):
+                raise StateError("standing journal snapshot position is outside the journal")
+            snapshot = json.loads(json.dumps(state)) if snapshot_event_count == 0 else None
+            prefix = json.loads(json.dumps(state)) if published == 0 else None
+            record_directory = journal_path.with_name(journal_path.name + ".records")
+            reject_symlink_ancestors(record_directory, include_target=True)
+            if not record_directory.is_dir() or stat.S_IMODE(record_directory.stat().st_mode) != 0o700:
+                raise StateError("standing event identity directory is unsafe")
+            record_keys: set[str] = set()
+            while True:
+                raw = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
+                if not raw:
+                    break
+                if len(raw) > NECESSITY_EVENT_MAX_BYTES or not raw.endswith(b"\n"):
+                    raise StateError("standing journal tail is truncated or oversized; preserve it")
+                event = cloud_json(raw)
+                if necessity_bytes(event) != raw:
+                    raise StateError("standing journal event is noncanonical")
+                key = digest(event.get("event_id", "")).removeprefix("sha256:") + ".json"
+                if necessity_private_read(record_directory / key, NECESSITY_EVENT_MAX_BYTES) != raw:
+                    raise StateError("standing event identity was replayed or replaced")
+                record_keys.add(key)
+                standing_fold(state, event)
+                if state["journal"]["event_count"] == snapshot_event_count:
+                    snapshot = json.loads(json.dumps(state))
+                if state["journal"]["event_count"] == published:
+                    prefix = json.loads(json.dumps(state))
+            if not standing_prefix_matches_stored(prefix, stored):
+                raise StateError("standing projection diverged from its retained journal prefix")
+            extras = {item.name for item in record_directory.iterdir()} - record_keys
+            if extras:
+                # An append interrupted after creating its per-event
+                # record file but before writing the journal line
+                # leaves exactly that one file ahead of the journal.
+                # Only the recovery replay may pass it, and only for
+                # the operation the control record specifically
+                # recorded as pending: the file must be that event,
+                # canonical, and fold cleanly onto the replayed tip.
+                # Ordinary reads keep refusing every extra file.
+                pending_key = None if pending_event_id is None else (
+                    digest(pending_event_id).removeprefix("sha256:") + ".json")
+                if pending_key is None or extras != {pending_key}:
+                    raise StateError("unpublished standing event reservation remains held")
+                pending_raw = necessity_private_read(
+                    record_directory / pending_key, NECESSITY_EVENT_MAX_BYTES)
+                pending_event = cloud_json(pending_raw)
+                if (not isinstance(pending_event, dict)
+                        or necessity_bytes(pending_event) != pending_raw
+                        or pending_event.get("event_id") != pending_event_id):
+                    raise StateError("unpublished standing event reservation remains held")
+                standing_fold(json.loads(json.dumps(state)), pending_event)
+        after = os.fstat(descriptor)
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise StateError("standing journal changed while being read")
+    finally:
+        os.close(descriptor)
+    if published_may_be_missing and not path.exists() and not path.is_symlink():
+        # The pending-start completion replays the journal against
+        # its genesis before the published state exists: an
+        # interrupted start that wrote the journal header but never
+        # the state file is exactly the state this read must verify,
+        # and the caller recreates the file from the replayed state
+        # once this read has bound it. Any other missing-file read
+        # keeps the ordinary comparison below. The replay above has
+        # already refused any divergence between the stored genesis
+        # and the journal's retained prefix.
+        pass
+    elif necessity_private_read(path) != necessity_bytes(stored):
+        raise StateError("standing projection changed while being read")
+    if root is not None:
+        control_confirm_standing_position(root, path, state, header_raw=first)
+    if snapshot_event_count is not None:
+        if snapshot is None:
+            raise StateError("standing journal snapshot position was not reached")
+        state = snapshot
+    evidence_digest = canonical_digest({"genesis": state["genesis_digest"],
+                                      "leaf": state["event_chain_digest"]})
+    return state, evidence_digest
+
+
+def standing_append(path: Path, state: dict[str, Any], event: dict[str, Any], *,
+                 root: Path | None = None) -> dict[str, Any]:
+    """Append one event on a single open journal handle (layer 3).
+
+    The per-event record file is created first; an identical record
+    file left by an interrupted append is resumed, a different one
+    stops the operation. The journal is then opened once, its recorded
+    content — the header, the event count and the chain tip — is
+    verified on that handle against the control record's confirmed
+    position, and the event is appended through the same handle, so
+    no replacement can slip between the check and the write.
+    """
+    raw = necessity_bytes(event)
+    if len(raw) > NECESSITY_EVENT_MAX_BYTES:
+        raise StateError("standing individual event exceeds its bound")
+    standing = json.loads(json.dumps(state))
+    standing_fold(standing, event)
+    if len(necessity_bytes(standing)) > EXECUTION_STATE_MAX_BYTES:
+        raise StateError("standing current-work projection exceeds its per-record bound")
+    journal = Path(state["journal"]["path"])
+    records = journal.with_name(journal.name + ".records")
+    index = records / (digest(event["event_id"]).removeprefix("sha256:") + ".json")
+    if index.exists() or index.is_symlink():
+        if necessity_private_read(index, NECESSITY_EVENT_MAX_BYTES) != raw:
+            raise StateError("standing event identity is already consumed")
+    else:
+        atomic_write_private_bytes(index, raw, create_new=True)
+    descriptor = os.open(journal, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        if root is not None:
+            _record_path, record = control_read_record(root)
+            entry = record["executions"].get(state["run_id"])
+            if entry is None or entry["physical"] is None:
+                raise StateError(
+                    "standing genesis is not confirmed in the execution control record")
+            content = b""
+            while True:
+                chunk = os.read(descriptor, 65536)
+                if not chunk:
+                    break
+                content += chunk
+                if len(content) > (state["journal"]["event_count"] + 2) \
+                        * (NECESSITY_EVENT_MAX_BYTES + 1):
+                    raise StateError("standing journal exceeds its recorded bound")
+            lines = content.split(b"\n")
+            if lines.pop() != b"" or len(lines) != state["journal"]["event_count"] + 1:
+                raise StateError("standing journal length disagrees with its recorded position")
+            if digest(lines[0] + b"\n") != entry["genesis_header_digest"]:
+                raise StateError("standing journal header disagrees with the control record")
+            if state["journal"]["event_count"] > 0:
+                tip = cloud_json(lines[-1] + b"\n")
+                if tip.get("event_digest") != state["event_chain_digest"]:
+                    raise StateError("standing journal tip disagrees with its recorded position")
+        os.lseek(descriptor, 0, os.SEEK_END)
+        view = memoryview(raw)
+        while view:
+            written = os.write(descriptor, view)
+            view = view[written:]
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    standing_publish(path, standing)
+    return standing
+
+
+def standing_new_event(state: dict[str, Any], args: argparse.Namespace, kind: str,
+                    target: str, evidence: dict[str, Any]) -> dict[str, Any]:
+    event = {"schema_version": STANDING_SCHEMA_VERSION,
+             "sequence": state["journal"]["event_count"] + 1,
+             "event_id": args.event_id, "event_type": kind, "target_digest": target,
+             "evidence": evidence, "elapsed_seconds": getattr(args, "elapsed_seconds", 0.0),
+             "monotonic_ns": max(time.monotonic_ns(), state["last_monotonic_ns"] + 1),
+             "previous_event_digest": state["event_chain_digest"]}
+    event["event_digest"] = canonical_digest(event)
+    return event
+
+
+def standing_ensure_records_directory(records: Path) -> None:
+    """Create a standing's per-event record directory, or reuse the one an
+    interrupted start left behind.
+
+    A start interrupted after creating the directory but before
+    opening the journal leaves exactly this directory behind, and its
+    completion re-enters the same creation step. An existing directory
+    is reused only when it is the directory itself (no symlink in the
+    path or at the target), owned by the executing account, mode
+    exactly 0700, and still empty: no event has been recorded yet, so
+    any content is a stop rather than something to adopt.
+    """
+    if records.is_symlink():
+        raise StateError("standing event identity directory is unsafe")
+    if records.exists():
+        if not records.is_dir():
+            raise StateError("standing event identity directory is unsafe")
+        reject_symlink_ancestors(records, include_target=True)
+        info = records.lstat()
+        if info.st_uid != os.getuid() \
+                or stat.S_IMODE(info.st_mode) != 0o700:
+            raise StateError("standing event identity directory is unsafe")
+        if any(records.iterdir()):
+            raise StateError(
+                "standing event identity directory is not empty; the "
+                "interrupted start cannot reuse it")
+        return
+    records.mkdir(mode=0o700)
+
+
+def standing_diagnosis_basis_digest(work: dict[str, Any]) -> str:
+    """The basis receipt a standing diagnosis chains from, as the folded
+    work records it: the recorded diagnosis's receipt when one exists,
+    otherwise the recorded parent review's receipt, otherwise the
+    empty string. Dispatch, preparation and recording all derive the
+    basis from this one definition, so the value a diagnosis packet
+    binds is the value the recording checks it against."""
+    if work["diagnosis"] is not None:
+        return work["diagnosis"]["evidence"]["receipt_digest"]
+    if work["review"] is not None:
+        return work["review"]["evidence"]["receipt_digest"]
+    return ""
+def standing_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
+    root = repository_root() if root is None else root
+    if not ID_RE.fullmatch(args.run_id):
+        raise StateError("invalid standing delegated-write run identity")
+    policy = necessity_policy(args.execution_policy, args.execution_policy_commit, adopted=True,
+                              root=root)
+    if not necessity_policy_permissions(policy["value"])["standing_start"]:
+        raise StateError("standing delegated-write admission requires the adopted "
+                         "necessity-3 policy")
+    necessity_verify_control(policy, root=root)
+    index_path = necessity_index(root)
+    match = STANDING_ACCEPTANCE_PATH_RE.fullmatch(args.acceptance_record)
+    if not match:
+        raise StateError("standing acceptance record must live under "
+                         "docs/agent/delegated-write-executions/")
+    if current_head(root) != args.source_head:
+        raise StateError("standing admission requires the exact current source head")
+    raw = git_output(root, "show", f"{args.source_head}:{args.acceptance_record}")
+    if git_output(root, "show", f"{args.acceptance_publication_commit}:{args.acceptance_record}") != raw:
+        raise StateError("standing acceptance record differs from its publication commit")
+    require_predecessor_ancestry(args.acceptance_publication_commit, args.source_head, root=root)
+    record = validate_standing_acceptance(cloud_json(raw))
+    require_predecessor_ancestry(record["source_head"], args.source_head, root=root)
+    if record["work_reference"]["issue_number"] != int(match.group(1)):
+        raise StateError("standing acceptance record path and issue number differ")
+    if record["policy_identity"]["policy_digest"] != policy["digest"]:
+        raise StateError("standing acceptance record names a different adopted policy "
+                         "than the policy presented for admission")
+    if any(item["status"] == "pending" for item in record["owner_decisions"]):
+        raise StateError("standing admission requires every owner-reserved decision "
+                         "the acceptance record names to be decided first")
+    # The protected range comes from the adopted rules, not from the
+    # record's declaration: the declared scope may only add protected
+    # paths, and the admitted write scope may not touch the fixed
+    # selector classification or the declared scope.
+    for scope_path in record["write_scope"]:
+        if (trial_authority_classified(scope_path)
+                or scope_path in record["validation_authority"]["scope"]):
+            raise StateError("standing write scope touches a validation-authority path; "
+                             "route it to the parent")
+    path = necessity_private_destination(str(Path(args.state).absolute()),
+                                         "standing delegated-write state")
+    binding = {
+        "start_right_id": standing_start_right_id(
+            record["task_id"], record["task_revision_digest"]),
+        "acceptance_path": args.acceptance_record,
+        "acceptance_record_digest": digest(raw),
+        "acceptance_publication_commit": args.acceptance_publication_commit,
+        "acceptance_source_head": record["source_head"],
+        "task_id": record["task_id"],
+        "task_revision_digest": record["task_revision_digest"],
+        "specification_digest": digest(record["specification"]),
+        "decision_basis_digest": digest(record["decision_basis"]),
+        "acceptance_condition_digest": digest(record["acceptance"]),
+        "write_scope_digest": canonical_digest(record["write_scope"]),
+        "validation_authority_rule_id": record["validation_authority"]["rule_id"],
+        "validation_authority_scope_digest": record["validation_authority"]["scope_digest"],
+        "validation_authority_floor_digest": trial_authority_fixed_scope_digest(),
+        "validation_commands": record["validation"],
+        "backend": record["backend"],
+        "profile": record["profile"],
+        "profile_config_digest": record["profile_config_digest"],
+        "validation_route": record["validation_route"],
+    }
+    # A start interrupted after its reservation is a designated
+    # pending state, and re-running standing-init with the same
+    # admission is its only recovery: the saved genesis is verified
+    # against this call's freshly derived binding and the files on
+    # disk, and the start is completed without re-reserving the
+    # start right.
+    record_path, control_record = control_read_record(root)
+    existing_entry = control_record["executions"].get(args.run_id)
+    if existing_entry is not None \
+            and existing_entry["pending_operation"] is not None \
+            and existing_entry["pending_operation"]["kind"] == "standing_start":
+        standing_complete_pending_start(
+            args, root=root, path=path, binding=binding,
+            record_path=record_path, record=control_record)
+        return
+    # A start interrupted after its payload was fixed but before the
+    # reservation marker was recorded leaves the payload retained
+    # with no execution entry: the identical retry validates and
+    # reuses the saved genesis (its random store identity included)
+    # instead of generating a new start whose bytes could never
+    # match it.
+    retained_start = control_retained_pending_payload(
+        record_path, args.run_id, "standing-start:" + args.run_id)
+    retained_state = None
+    if retained_start is not None:
+        saved_start = cloud_json(retained_start)
+        journal_candidate = path.with_name(path.name + ".events.jsonl")
+        if (not isinstance(saved_start, dict)
+                or necessity_bytes(saved_start) != retained_start
+                or saved_start.get("schema_version") != STANDING_SCHEMA_VERSION
+                or saved_start.get("run_id") != args.run_id
+                or saved_start.get("state") != "active"
+                or saved_start.get("work_reference") != record["work_reference"]
+                or saved_start.get("source_head") != args.source_head
+                or saved_start.get("implementation_mode") != "candidate"
+                or saved_start.get("execution_policy") != policy
+                or saved_start.get("standing") != binding
+                or saved_start.get("current_work") != standing_initial_work()
+                or saved_start.get("last_monotonic_ns") != 0
+                or not isinstance(saved_start.get("journal"), dict)
+                or saved_start["journal"].get("path") != str(journal_candidate)
+                or saved_start["journal"].get("event_count") != 0
+                or saved_start["journal"].get("device") != 0
+                or saved_start["journal"].get("inode") != 0
+                or saved_start.get("genesis_digest") != canonical_digest(
+                    {k: saved_start[k] for k in STANDING_IDENTITY_KEYS}
+                    | {"store_id": saved_start["journal"]["store_id"]})
+                or saved_start.get("event_chain_digest")
+                != saved_start.get("genesis_digest")):
+            raise StateError(
+                "the retained standing start payload does not bind this standing start")
+        retained_state = saved_start
+    trial_require_no_active_reservation(root=root)
+    if index_path.exists():
+        pointer = necessity_pointer(root)
+        previous = read_state(Path(pointer["state_path"]))
+        if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION and previous["state"] != "accepted":
+            raise StateError("complete the current parent-direct execution before "
+                             "admitting a standing delegated write")
+    trial_require_no_active_execution_in_any_clone(control_record)
+    state = {"schema_version": STANDING_SCHEMA_VERSION, "run_id": args.run_id, "state": "active",
+             "work_reference": record["work_reference"], "source_head": args.source_head,
+             "implementation_mode": "candidate", "execution_policy": policy, "standing": binding,
+             "current_work": standing_initial_work(),
+             "genesis_digest": "", "event_chain_digest": "", "last_monotonic_ns": 0}
+    journal = path.with_name(path.name + ".events.jsonl")
+    state["journal"] = {"path": str(journal), "path_digest": digest(str(journal)),
+                        "store_id": digest(secrets.token_hex(32)), "device": 0, "inode": 0,
+                        "event_count": 0}
+    state["genesis_digest"] = canonical_digest({k: state[k] for k in STANDING_IDENTITY_KEYS}
+                                               | {"store_id": state["journal"]["store_id"]})
+    state["event_chain_digest"] = state["genesis_digest"]
+    if retained_state is not None:
+        state = retained_state
+    standing_projection(state)
+    if len(necessity_bytes({"record_type": "delegated_write_standing_journal", "genesis": state})) \
+            > NECESSITY_EVENT_MAX_BYTES:
+        raise StateError("standing genesis exceeds its individual bound")
+    registry_path = trial_registry_path(root)
+    control_require_directory(control_directory())
+    with with_lock(registry_path) as registry_lock, with_lock(index_path) as index_lock, \
+            with_lock(path) as state_lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(index_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
+        # Admission is serialized with parent-direct admission through
+        # the shared index lock: re-check both registries under it, so
+        # a concurrent schema 8 init and standing-init cannot both pass.
+        trial_require_no_active_reservation(root=root)
+        if index_path.exists():
+            pointer = necessity_pointer(root)
+            previous = read_state(Path(pointer["state_path"]))
+            if previous.get("schema_version") == NECESSITY_SCHEMA_VERSION \
+                    and previous["state"] != "accepted":
+                raise StateError("complete the current parent-direct execution before "
+                                 "admitting a standing delegated write")
+        _current_path, current_record = control_read_record(root)
+        trial_require_no_active_execution_in_any_clone(current_record)
+        if path.exists() or path.is_symlink() or journal.exists() or journal.is_symlink():
+            raise StateError("standing delegated-write destination already exists")
+        control_register_standing_start(root, binding["start_right_id"], run_id=args.run_id,
+                                        state_path=str(path),
+                                        genesis_digest=state["genesis_digest"],
+                                        start_payload=necessity_bytes(state))
+        reject_symlink_ancestors(journal, include_target=True)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        records = journal.with_name(journal.name + ".records")
+        records.mkdir(mode=0o700)
+        descriptor = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+                             | os.O_NOFOLLOW, 0o600)
+        try:
+            metadata = os.fstat(descriptor)
+            state["journal"].update({"device": metadata.st_dev, "inode": metadata.st_ino})
+            raw_header = necessity_bytes({"record_type": "delegated_write_standing_journal",
+                                          "genesis": state})
+            if len(raw_header) > NECESSITY_EVENT_MAX_BYTES:
+                raise StateError("standing genesis exceeds its individual bound")
+            with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                handle.write(raw_header)
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            os.close(descriptor)
+        atomic_write_private_bytes(path, necessity_bytes(state), create_new=True)
+        control_confirm_standing_genesis(root, state, header_raw=raw_header,
+                                         journal_info=metadata)
+
+
+def standing_recover_reservation(args: argparse.Namespace, *, root: Path | None = None) -> None:
+    """Resume only the start-right closure of a standing execution
+    whose terminal outcome is already recorded, as the trial
+    reservation recovery does for a trial: it appends no event and
+    repeats no candidate or commit work, and it is idempotent once
+    the entry is closed."""
+    root = repository_root() if root is None else root
+    path = necessity_private_destination(str(Path(args.state).absolute()),
+                                         "standing delegated-write state")
+    stored = cloud_json(necessity_private_read(path))
+    if not isinstance(stored, dict) or stored.get("schema_version") != STANDING_SCHEMA_VERSION:
+        raise StateError("standing reservation recovery requires a schema 10 standing state")
+    with with_lock(trial_registry_path(root)) as registry_lock, with_lock(path) as lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        state, _evidence = standing_read_state(path, stored, root=root)
+        if state["execution_policy"]["repository_digest"] != necessity_common_identity(root):
+            raise StateError("standing state belongs to a different repository")
+        if args.run_id != state["run_id"]:
+            raise StateError("standing run identity mismatch")
+        work = state["current_work"]
+        accepted = state["state"] == "accepted" and work["accepted_commit"] is not None
+        rejected = (work["closed"] is not None
+                    and work["closed"]["evidence"]["outcome"] == "rejected")
+        if not (accepted or rejected):
+            raise StateError("standing execution has no recorded terminal outcome "
+                             "to close against")
+        record_path, record = control_read_record(root)
+        control_refuse_prepared_migration(record)
+        entry = record["reservations"].get(state["standing"]["start_right_id"])
+        if entry is None:
+            raise StateError("standing start right to close is missing")
+        if (entry["run_id"] != state["run_id"] or entry["state_path"] != str(path)
+                or entry["genesis_digest"] != state["genesis_digest"]):
+            raise StateError("standing start right does not bind this standing state")
+        already_closed = entry["closed"]
+        if not already_closed:
+            entry["closed"] = True
+            execution = record["executions"].get(entry["run_id"])
+            if execution is not None:
+                execution["closed"] = True
+            control_write_record(record_path, record)
+        print(json.dumps({"schema_version": 1,
+                          "record_type": "standing_delegated_write_reservation_recovery",
+                          "run_id": state["run_id"],
+                          "start_right_id": state["standing"]["start_right_id"],
+                          "closed": True, "already_closed": already_closed},
+                         sort_keys=True, separators=(",", ":")))
+def standing_complete_pending_start(args: argparse.Namespace, *, root: Path, path: Path,
+                                 binding: dict, record_path: Path, record: dict) -> None:
+    """Complete a standing start interrupted after its reservation.
+
+    The start's genesis was fixed as the pending operation's payload
+    before the reservation was recorded, so the interrupted start is a
+    designated state with exactly one recovery: this re-run of
+    standing-init. The saved genesis is verified against the freshly
+    derived admission binding and the reservation, whichever of the
+    journal and the published state the interruption never wrote is
+    recreated from the saved genesis, and the ordinary genesis
+    confirmation then fixes the position. No event is appended and
+    the approval is never re-reserved.
+    """
+    entry = record["executions"][args.run_id]
+    pending = entry["pending_operation"]
+    reservation = record["reservations"].get(binding["start_right_id"])
+    if (reservation is None or reservation["run_id"] != args.run_id
+            or reservation["state_path"] != str(path)
+            or entry["start_right_id"] != binding["start_right_id"]
+            or entry["state_path"] != str(path)):
+        raise StateError("the pending standing start does not bind this standing execution")
+    payload = control_read_pending_payload(record_path, args.run_id, pending)
+    saved = cloud_json(payload)
+    if not isinstance(saved, dict) or saved.get("schema_version") != STANDING_SCHEMA_VERSION:
+        raise StateError("the pending standing start payload is not a standing state")
+    journal = path.with_name(path.name + ".events.jsonl")
+    if (saved["run_id"] != args.run_id or saved["standing"] != binding
+            or saved["genesis_digest"] != pending["expected_event_chain_digest"]
+            or saved["genesis_digest"] != reservation["genesis_digest"]
+            or saved["journal"]["path"] != str(journal)
+            or saved["journal"]["event_count"] != 0):
+        raise StateError("the pending standing start payload does not bind this standing execution")
+    index_path = necessity_index(root)
+    registry_path = trial_registry_path(root)
+    with with_lock(registry_path) as registry_lock, with_lock(index_path) as index_lock, \
+            with_lock(path) as state_lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(index_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(state_lock.fileno(), fcntl.LOCK_EX)
+        record_path, record = control_read_record(root)
+        entry = record["executions"].get(args.run_id)
+        if entry is None or entry["pending_operation"] != pending:
+            raise StateError("the pending standing start changed during its completion")
+        # The reservation predates this completion, so the cross-clone
+        # schema 8 check runs here as well: an execution another clone
+        # admitted before the reservation was recorded must not be
+        # joined by the standing this completion installs.
+        trial_require_no_active_execution_in_any_clone(record)
+        if journal.exists() or journal.is_symlink():
+            if journal.is_symlink() or not journal.is_file():
+                raise StateError("the interrupted standing journal is not a regular file")
+            if journal.lstat().st_size == 0:
+                # A start interrupted after creating the journal file
+                # but before writing its header leaves an empty file:
+                # no genesis was ever published in it, so the header
+                # is rebuilt from the saved genesis into that same
+                # file, after the file itself and the retained record
+                # directory are verified. A state file beside an empty
+                # journal cannot come from this start (the state is
+                # written only after the header), so its presence is a
+                # stop rather than something to adopt.
+                if path.exists() or path.is_symlink():
+                    raise StateError(
+                        "the standing state exists with an empty journal; "
+                        "the interrupted start cannot be completed")
+                reject_symlink_ancestors(journal, include_target=True)
+                info = journal.lstat()
+                if (not stat.S_ISREG(info.st_mode)
+                        or info.st_uid != os.getuid() or info.st_nlink != 1
+                        or stat.S_IMODE(info.st_mode) != 0o600):
+                    raise StateError(
+                        "the interrupted empty standing journal is unsafe")
+                records = journal.with_name(journal.name + ".records")
+                standing_ensure_records_directory(records)
+                state = saved
+                descriptor = os.open(
+                    journal, os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+                try:
+                    metadata = os.fstat(descriptor)
+                    if (metadata.st_dev, metadata.st_ino) != (
+                            info.st_dev, info.st_ino) \
+                            or metadata.st_size != 0:
+                        raise StateError(
+                            "the interrupted empty standing journal changed "
+                            "during its completion")
+                    state["journal"].update(
+                        {"device": metadata.st_dev, "inode": metadata.st_ino})
+                    header_raw = necessity_bytes({
+                        "record_type": "delegated_write_standing_journal",
+                        "genesis": state})
+                    if len(header_raw) > NECESSITY_EVENT_MAX_BYTES:
+                        raise StateError(
+                            "standing genesis exceeds its individual bound")
+                    with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                        handle.write(header_raw)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                finally:
+                    os.close(descriptor)
+                atomic_write_private_bytes(
+                    path, necessity_bytes(state), create_new=True)
+            else:
+                with open(journal, "rb") as handle:
+                    header_raw = handle.readline(NECESSITY_EVENT_MAX_BYTES + 1)
+                header = cloud_json(header_raw)
+                genesis = header.get("genesis") if isinstance(header, dict) else None
+                if not isinstance(genesis, dict) \
+                        or genesis.get("genesis_digest") != saved["genesis_digest"]:
+                    raise StateError(
+                        "the interrupted standing journal does not bind the pending start")
+                if path.exists() or path.is_symlink():
+                    stored = cloud_json(necessity_private_read(path))
+                    state, _evidence = standing_read_state(path, stored)
+                else:
+                    state, _evidence = standing_read_state(
+                        path, genesis, published_may_be_missing=True)
+                    atomic_write_private_bytes(
+                        path, necessity_bytes(state), create_new=True)
+        else:
+            if path.exists() or path.is_symlink():
+                raise StateError(
+                    "the standing state exists without its journal; the "
+                    "interrupted start cannot be completed")
+            state = saved
+            reject_symlink_ancestors(journal, include_target=True)
+            journal.parent.mkdir(parents=True, exist_ok=True)
+            records = journal.with_name(journal.name + ".records")
+            standing_ensure_records_directory(records)
+            descriptor = os.open(
+                journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+                | os.O_NOFOLLOW, 0o600)
+            try:
+                metadata = os.fstat(descriptor)
+                state["journal"].update(
+                    {"device": metadata.st_dev, "inode": metadata.st_ino})
+                header_raw = necessity_bytes({
+                    "record_type": "delegated_write_standing_journal",
+                    "genesis": state})
+                if len(header_raw) > NECESSITY_EVENT_MAX_BYTES:
+                    raise StateError("standing genesis exceeds its individual bound")
+                with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                    handle.write(header_raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            finally:
+                os.close(descriptor)
+            atomic_write_private_bytes(
+                path, necessity_bytes(state), create_new=True)
+        control_confirm_standing_genesis(
+            root, state, header_raw=header_raw, journal_info=os.stat(journal))
+
+
+def validate_standing_review_receipt(value: Any, state: dict[str, Any]) -> dict[str, Any]:
+    """Validate the actual standing review receipt the parent read from
+    disk: it must bind this standing, the current candidate and the
+    reviewer session, and its packet digest must cover those bindings,
+    mirroring the schema 8 review receipt's self-consistency rules.
+    A receipt whose packet carries the diagnosis binding must in
+    addition name the diagnosis purpose, the exact failed handoff the
+    standing's diagnosis hold is latched on, and the basis receipt the
+    diagnosis chained from, each as the folded state records them."""
+    if isinstance(value, dict) and set(value) == STANDING_DIAGNOSIS_RECEIPT_KEYS:
+        receipt = cloud_exact(value, STANDING_DIAGNOSIS_RECEIPT_KEYS,
+                              "standing diagnosis review receipt")
+        packet_keys = STANDING_DIAGNOSIS_PACKET_KEYS
+    else:
+        receipt = cloud_exact(value, STANDING_REVIEW_RECEIPT_KEYS, "standing review receipt")
+        packet_keys = STANDING_REVIEW_PACKET_KEYS
+    if type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1:
+        raise StateError("standing review receipt schema is unsupported")
+    candidate = state["current_work"]["candidate"]
+    if candidate is None:
+        raise StateError("standing review requires a received candidate")
+    for field in ("run_id", "attempt_id"):
+        if not isinstance(receipt[field], str) or not ID_RE.fullmatch(receipt[field]):
+            raise StateError("standing review receipt identity is invalid")
+    if receipt["run_id"] != state["run_id"]:
+        raise StateError("standing review receipt does not bind this standing execution")
+    if (receipt["attempt_id"] != candidate["attempt_id"]
+            or receipt["candidate_diff_digest"] != candidate["diff_digest"]):
+        raise StateError("standing review receipt does not bind the current candidate")
+    for field in ("reviewer_session_digest", "packet_digest", "inheritance_evidence_digest"):
+        require_digest(receipt[field], field)
+    if type(receipt["inherited_turns"]) is not int or receipt["inherited_turns"] != 0:
+        raise StateError("standing review requires observed turn-zero inheritance")
+    if packet_keys is STANDING_DIAGNOSIS_PACKET_KEYS:
+        if receipt["purpose"] != "diagnosis":
+            raise StateError("standing diagnosis receipt does not bind the diagnosis purpose")
+        require_digest(receipt["failed_handoff_digest"], "standing diagnosis failed handoff")
+        require_digest(receipt["basis_receipt_digest"], "standing diagnosis basis receipt",
+                       allow_empty=True)
+        work = state["current_work"]
+        handoff = work["validation_handoff"]
+        if handoff is None or receipt["failed_handoff_digest"] != handoff["event_digest"]:
+            raise StateError(
+                "standing diagnosis receipt does not bind the recorded failing handoff")
+        if receipt["basis_receipt_digest"] != standing_diagnosis_basis_digest(work):
+            raise StateError(
+                "standing diagnosis receipt does not bind the diagnosis basis receipt")
+    packet = {key: receipt[key] for key in packet_keys}
+    if canonical_digest(packet) != receipt["packet_digest"]:
+        raise StateError("standing review packet digest mismatch")
+    return receipt
+
+
+def validate_standing_handoff_attestation(value: Any, state: dict[str, Any]) -> dict[str, Any]:
+    """Validate the actual VPS handoff attestation the parent read
+    from the approved route: it must bind this standing and the current
+    candidate, and carry the runner identity and the recorded command
+    results the event evidence claims. A digest-shaped string alone
+    proves nothing; the attestation document itself is read and its
+    canonical digest must equal the digest the evidence records."""
+    attestation = cloud_exact(value, STANDING_HANDOFF_ATTESTATION_KEYS,
+                              "standing handoff attestation")
+    if type(attestation["schema_version"]) is not int or attestation["schema_version"] != 1:
+        raise StateError("standing handoff attestation schema is unsupported")
+    candidate = state["current_work"]["candidate"]
+    if candidate is None:
+        raise StateError("standing handoff requires a received candidate")
+    for field in ("run_id", "handoff_id"):
+        if not isinstance(attestation[field], str) or not ID_RE.fullmatch(attestation[field]):
+            raise StateError("standing handoff attestation identity is invalid")
+    if attestation["run_id"] != state["run_id"]:
+        raise StateError("standing handoff attestation does not bind this standing execution")
+    if attestation["candidate_diff_digest"] != candidate["diff_digest"]:
+        raise StateError("standing handoff attestation does not bind the current candidate")
+    if attestation["base_head"] != state["source_head"]:
+        raise StateError("standing handoff attestation base differs from the standing source head")
+    cloud_text(attestation["runner"], "standing handoff attestation runner", 400)
+    if type(attestation["preflight_passed"]) is not bool:
+        raise StateError("standing handoff attestation preflight result must be boolean")
+    commands = attestation["commands"]
+    if not isinstance(commands, list) or (not commands and attestation["preflight_passed"]):
+        raise StateError("standing handoff attestation must record its validation commands")
+    for command in commands:
+        cloud_exact(command, STANDING_HANDOFF_COMMAND_KEYS, "standing handoff attestation command")
+        cloud_text(command["command"], "standing handoff attestation command", 1000)
+        if type(command["exit_code"]) is not int:
+            raise StateError("standing handoff attestation exit code must be an integer")
+        require_digest(command["output_digest"], "standing handoff attestation command output")
+    if attestation["failure_classification"] not in {"none", "content", "environment"}:
+        raise StateError("standing handoff attestation failure classification is unsupported")
+    return attestation
+
+
+def standing_operation(args: argparse.Namespace, *, root: Path | None = None) -> None:
+    root = repository_root() if root is None else root
+    path = necessity_private_destination(str(Path(args.state).absolute()), "delegated-write standing state")
+    stored = cloud_json(necessity_private_read(path))
+    if not isinstance(stored, dict) or stored.get("schema_version") != STANDING_SCHEMA_VERSION:
+        raise StateError("standing operation requires a schema 9 standing state")
+    with with_lock(trial_registry_path(root)) as registry_lock, with_lock(path) as lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        record_path, record = control_read_record(root)
+        control_refuse_prepared_migration(record)
+        entry = record["executions"].get(stored["run_id"])
+        if entry is None:
+            raise StateError(
+                "standing execution is not registered in the execution control record")
+        pending = entry["pending_operation"]
+        resume_event = None
+        retained_payload = None
+        if pending is None and getattr(args, "event_id", None):
+            # The payload is fixed before its marker, so an append
+            # interrupted in that interval leaves the payload retained
+            # with no marker: the identical retry reuses the retained
+            # event below instead of generating a new one whose
+            # monotonic value could never match the retained bytes.
+            retained_payload = control_retained_pending_payload(
+                record_path, stored["run_id"], args.event_id)
+        if pending is not None and pending["kind"] == "standing_start":
+            raise StateError(
+                "the standing start is still pending; complete it by "
+                "re-running standing-init with the same admission")
+        if pending is None:
+            state, _evidence = standing_read_state(path, stored, root=root)
+        else:
+            # A previous append was interrupted between fixing the
+            # operation in the control record and confirming it. The
+            # confirmed read refuses that lag by design, so resolve the
+            # pending operation against the layer 1 replay first. The
+            # replay may carry the pending operation's own record
+            # file, created before the journal line it never reached.
+            state, _evidence = standing_read_state(
+                path, stored, pending_event_id=pending["operation_id"])
+        if state["execution_policy"]["repository_digest"] != necessity_common_identity(root):
+            raise StateError("standing state belongs to a different repository")
+        if args.run_id != state["run_id"]:
+            raise StateError("standing run identity mismatch")
+        if pending is not None:
+            # Only the pending operation itself may proceed, and only
+            # as the operation the record fixed: the saved payload is
+            # the operation's verified content, and a request naming
+            # the same operation with different content is refused
+            # rather than resolved against the new request.
+            if args.event_id != pending["operation_id"] \
+                    or args.event_type != pending["kind"]:
+                raise StateError(
+                    "a different operation is requested while a standing "
+                    "append is pending; only the pending operation "
+                    "itself may be retried")
+            payload = control_read_pending_payload(
+                record_path, state["run_id"], pending)
+            saved_event = cloud_json(payload)
+            if (not isinstance(saved_event, dict)
+                    or saved_event.get("event_id") != pending["operation_id"]
+                    or saved_event.get("event_type") != pending["kind"]
+                    or saved_event.get("sequence")
+                    != pending["from_event_count"] + 1):
+                raise StateError(
+                    "the pending operation payload does not bind the "
+                    "pending operation")
+            # The retry must carry the pending operation's own
+            # content, whether or not its append already landed: a
+            # request with different evidence or a different target
+            # digest is refused here, before either resolution branch,
+            # so a landed append is never confirmed against content
+            # the journal does not carry.
+            request_evidence = cloud_json(necessity_private_read(
+                necessity_private_destination(
+                    str(Path(args.evidence_file).absolute()),
+                    "standing event evidence")))
+            if request_evidence != saved_event.get("evidence") \
+                    or (getattr(args, "target_digest", "") or "") \
+                    != saved_event.get("target_digest"):
+                raise StateError(
+                    "the retried operation carries different content "
+                    "from the pending operation")
+            landed = (
+                state["journal"]["event_count"] == pending["expected_event_count"]
+                and state["event_chain_digest"]
+                == pending["expected_event_chain_digest"])
+            if landed:
+                # The append already landed; the saved payload must be
+                # the very event the journal carries, which its
+                # retained per-event record file proves.
+                journal = Path(state["journal"]["path"])
+                index = journal.with_name(journal.name + ".records") / (
+                    digest(pending["operation_id"]).removeprefix("sha256:") + ".json")
+                if not index.is_file() or index.is_symlink() \
+                        or necessity_private_read(
+                            index, NECESSITY_EVENT_MAX_BYTES) != payload:
+                    raise StateError(
+                        "the landed standing event does not match the "
+                        "pending operation payload")
+                entry = control_sync_standing_execution(record, state)
+                entry["pending_operation"] = None
+                control_close_terminal_standing_reservation(record, state)
+                control_write_record(record_path, record)
+                control_delete_pending_payload(
+                    record_path, state["run_id"], pending["operation_id"])
+                return
+            elif state["journal"]["event_count"] == pending["from_event_count"]:
+                if saved_event.get("previous_event_digest") \
+                        != state["event_chain_digest"]:
+                    raise StateError(
+                        "the pending operation payload does not continue "
+                        "the standing journal")
+                resume_event = saved_event
+                # The pending marker stays in the control record
+                # until the resumed append below has landed and the
+                # entry has been synced: it is the only designation
+                # under which the retained record file may be read,
+                # so clearing it here would make any later failure
+                # (an unreadable evidence file, an interruption)
+                # unrecoverable. The append path re-records the same
+                # pending operation before it writes, and clears the
+                # marker only after the sync.
+                # The pending operation's record file still sits ahead
+                # of the journal until the resumed append below lands
+                # it, so the confirmed re-read permits that one file
+                # for the operation being resolved here.
+                state, _evidence = standing_read_state(
+                    path, stored, root=root,
+                    pending_event_id=pending["operation_id"])
+            else:
+                raise StateError(
+                    "standing control record holds an unresolved interrupted operation")
+        evidence_path = necessity_private_destination(
+            str(Path(args.evidence_file).absolute()), "standing event evidence")
+        evidence = cloud_json(necessity_private_read(evidence_path))
+        if not isinstance(evidence, dict):
+            raise StateError("standing event evidence must be an object")
+        if args.event_type == "candidate_received":
+            # The parent derives the candidate's changed paths from Git;
+            # before recording them, bind them to the committed acceptance
+            # record: every path must sit inside the admitted write scope
+            # and none may touch the validation-authority range. That
+            # range is the fixed selector classification the adopted
+            # rules define, and the record's declared scope, which may
+            # only add paths.
+            raw = git_output(root, "show",
+                             f"{state['source_head']}:{state['standing']['acceptance_path']}")
+            if digest(raw) != state["standing"]["acceptance_record_digest"]:
+                raise StateError("standing acceptance record differs from its bound bytes")
+            record = validate_standing_acceptance(cloud_json(raw))
+            paths = evidence.get("paths")
+            if not isinstance(paths, list) or not set(paths) <= set(record["write_scope"]):
+                raise StateError("candidate changes a path outside the admitted write scope")
+            if any(trial_authority_classified(item)
+                   or item in record["validation_authority"]["scope"] for item in paths):
+                raise StateError("candidate changes a validation-authority path; route it to the parent")
+        if args.event_type == "validation_handoff_recorded":
+            # The parent records a handoff only from the actual
+            # attestation the approved VPS route issued: the document
+            # is read from a parent-held file outside the repository,
+            # it must bind this standing and the current candidate, and
+            # every result the event evidence reports must equal the
+            # attested result, whose canonical digest is the digest
+            # the evidence records. Declared runner text and a
+            # digest-shaped string alone record nothing.
+            attestation_file = getattr(args, "handoff_attestation", None)
+            if not attestation_file:
+                raise StateError("standing validation handoff requires the actual "
+                                 "approved-route attestation")
+            attestation = validate_standing_handoff_attestation(
+                read_bounded_json(Path(attestation_file), "standing handoff attestation",
+                                  outside_repository=True), state)
+            if (evidence.get("handoff_id") != attestation["handoff_id"]
+                    or evidence.get("runner") != attestation["runner"]
+                    or evidence.get("diff_digest") != attestation["candidate_diff_digest"]
+                    or evidence.get("base_head") != attestation["base_head"]
+                    or evidence.get("preflight_passed") != attestation["preflight_passed"]
+                    or evidence.get("commands") != attestation["commands"]
+                    or evidence.get("failure_classification")
+                    != attestation["failure_classification"]
+                    or evidence.get("attestation_digest") != canonical_digest(attestation)):
+                raise StateError("standing handoff evidence disagrees with the actual "
+                                 "approved-route attestation")
+        if args.event_type == "parent_review":
+            # Like the schema 8 review command, the parent reads the
+            # actual review artifacts instead of trusting declared
+            # digests: the receipt must bind this standing and the current
+            # candidate, the resource manifest's digest is computed
+            # from the file itself, its turn-zero observation must
+            # carry the receipt's packet, and the finding severities
+            # are derived from the manifest-bound transcript verdict.
+            receipt_file = getattr(args, "review_receipt", None)
+            manifest_file = getattr(args, "review_resource_manifest", None)
+            if not receipt_file or not manifest_file:
+                raise StateError("standing parent review requires the actual review receipt "
+                                 "and resource manifest")
+            receipt = validate_standing_review_receipt(
+                read_bounded_json(Path(receipt_file), "standing review receipt",
+                                  outside_repository=True), state)
+            if "purpose" in receipt:
+                raise StateError("standing parent review requires the plain review receipt; "
+                                 "a diagnosis-bound receipt records no parent review")
+            manifest = Path(manifest_file)
+            manifest_digest = review_route_manifest_digest(manifest)
+            review_turn_zero_from_manifest(manifest, receipt["reviewer_session_digest"],
+                                           receipt["packet_digest"],
+                                           receipt["inheritance_evidence_digest"])
+            findings = list(review_verdict_from_manifest(
+                manifest, receipt["reviewer_session_digest"]))
+            if (review_route_manifest_digest(manifest) != manifest_digest
+                    or evidence.get("receipt_digest") != canonical_digest(receipt)
+                    or evidence.get("manifest_digest") != manifest_digest
+                    or evidence.get("finding_severities") != findings):
+                raise StateError("standing review evidence disagrees with the actual receipt, "
+                                 "manifest or verdict")
+        if args.event_type == "failure_diagnosis":
+            # The parent records a diagnosis only from the actual
+            # artifacts of a fresh independent review run after the
+            # content failure, exactly as for a parent review: the
+            # receipt and the resource manifest are read from
+            # parent-held files outside the repository, the receipt
+            # must bind this standing and the failed candidate, the
+            # manifest's turn-zero observation must carry the
+            # receipt's packet, and the receipt digest the event
+            # evidence claims must be the receipt document's own
+            # canonical digest. The receipt's packet must also bind
+            # the diagnosis purpose, the failed handoff and the basis
+            # receipt, and the event evidence must reproduce the
+            # handoff and basis digests the packet binds, so an
+            # ordinary review receipt collected before the failure —
+            # or the pre-failure parent review's own receipt —
+            # releases nothing: the fold also refuses a receipt digest
+            # equal to the recorded parent review's or an earlier
+            # diagnosis's, and verifies the basis digest the evidence
+            # carries against the folded basis.
+            receipt_file = getattr(args, "review_receipt", None)
+            manifest_file = getattr(args, "review_resource_manifest", None)
+            if not receipt_file or not manifest_file:
+                raise StateError("standing failure diagnosis requires the actual independent "
+                                 "review receipt and resource manifest")
+            receipt = validate_standing_review_receipt(
+                read_bounded_json(Path(receipt_file), "standing diagnosis review receipt",
+                                  outside_repository=True), state)
+            if "purpose" not in receipt:
+                raise StateError("standing failure diagnosis requires a receipt whose packet "
+                                 "binds the diagnosis purpose and the failed handoff; "
+                                 "an ordinary review receipt records no diagnosis")
+            manifest = Path(manifest_file)
+            manifest_digest = review_route_manifest_digest(manifest)
+            review_turn_zero_from_manifest(manifest, receipt["reviewer_session_digest"],
+                                           receipt["packet_digest"],
+                                           receipt["inheritance_evidence_digest"])
+            if (review_route_manifest_digest(manifest) != manifest_digest
+                    or evidence.get("receipt_digest") != canonical_digest(receipt)
+                    or evidence.get("handoff_digest")
+                    != receipt["failed_handoff_digest"]
+                    or evidence.get("basis_receipt_digest")
+                    != receipt["basis_receipt_digest"]):
+                raise StateError("standing diagnosis evidence disagrees with the actual "
+                                 "independent review receipt or manifest")
+        if args.event_type == "implementation_accepted":
+            # The parent independently verifies the accepted commit
+            # against the reviewed candidate instead of trusting the
+            # reported hash: the commit must exist, descend from the
+            # admitted source HEAD, change exactly the candidate paths
+            # and reproduce the candidate diff digest.
+            candidate = state["current_work"]["candidate"]
+            if candidate is None:
+                raise StateError("standing acceptance needs a received candidate")
+            commit = evidence.get("commit")
+            if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise StateError("standing acceptance commit is malformed")
+            if git_output(root, "cat-file", "-t", commit).strip() != b"commit":
+                raise StateError("standing acceptance commit does not exist")
+            require_predecessor_ancestry(state["source_head"], commit, root=root)
+            # Enumerate without rename coalescing: a rename reports
+            # both its source deletion and its destination addition,
+            # so a source outside the candidate paths cannot escape
+            # the scope comparison by being renamed into one.
+            changed = [
+                item for item in git_output(
+                    root, "diff", "--no-renames", "--name-only", "-z", state["source_head"], commit,
+                ).decode("utf-8").split("\0") if item
+            ]
+            if sorted(changed) != sorted(candidate["paths"]):
+                raise StateError("accepted commit paths differ from the candidate")
+            committed = git_output(
+                root, "diff", "--binary", "--full-index",
+                state["source_head"], commit, "--", *candidate["paths"],
+            )
+            if digest(committed) != candidate["diff_digest"]:
+                raise StateError("accepted commit differs from the reviewed candidate")
+        if resume_event is not None:
+            event = resume_event
+        elif retained_payload is not None:
+            saved_event = cloud_json(retained_payload)
+            if (not isinstance(saved_event, dict)
+                    or necessity_bytes(saved_event) != retained_payload
+                    or saved_event.get("event_id") != args.event_id
+                    or saved_event.get("event_type") != args.event_type
+                    or saved_event.get("sequence")
+                    != state["journal"]["event_count"] + 1
+                    or saved_event.get("previous_event_digest")
+                    != state["event_chain_digest"]
+                    or saved_event.get("evidence") != evidence
+                    or saved_event.get("target_digest")
+                    != (getattr(args, "target_digest", "") or "")):
+                raise StateError(
+                    "a different payload is already fixed for this operation")
+            event = saved_event
+        else:
+            event = standing_new_event(state, args, args.event_type,
+                                    getattr(args, "target_digest", "") or "", evidence)
+        record_path, record = control_read_record(root)
+        entry = record["executions"].get(state["run_id"])
+        if entry is None:
+            raise StateError(
+                "standing execution is not registered in the execution control record")
+        preview = json.loads(json.dumps(state))
+        standing_fold(preview, event)
+        entry["pending_operation"] = {
+            "operation_id": event["event_id"],
+            "kind": event["event_type"],
+            "from_event_count": state["journal"]["event_count"],
+            "expected_event_count": state["journal"]["event_count"] + 1,
+            "expected_event_chain_digest": preview["event_chain_digest"],
+            "payload_digest": control_write_pending_payload(
+                record_path, state["run_id"], event["event_id"],
+                necessity_bytes(event)),
+        }
+        control_write_record(record_path, record)
+        folded = standing_append(path, state, event, root=root)
+        record_path, record = control_read_record(root)
+        entry = control_sync_standing_execution(record, folded)
+        entry["pending_operation"] = None
+        control_close_terminal_standing_reservation(record, folded)
+        control_write_record(record_path, record)
+        control_delete_pending_payload(
+            record_path, state["run_id"], event["event_id"])
+
 def control_new_record(root: Path, *, identity: str, host: str, repository_id: int,
                        full_name: str, basis: str, origin_observed: bool) -> dict:
     common = git_output(root, "rev-parse", "--git-common-dir").decode().strip()
@@ -10262,6 +12177,27 @@ def necessity_dispatch(args: argparse.Namespace) -> bool:
         os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
         trial_recover_reservation(args)
         return True
+    if args.command == "standing-init":
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        sys.pycache_prefix = os.devnull
+        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+        standing_init(args)
+        return True
+    if args.command == "standing-record":
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        sys.pycache_prefix = os.devnull
+        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+        standing_operation(args)
+        return True
+    if args.command == "standing-close-reservation":
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        sys.pycache_prefix = os.devnull
+        os.environ["PYTHONPYCACHEPREFIX"] = os.devnull
+        standing_recover_reservation(args)
+        return True
     if args.command == "current-work":
         sys.dont_write_bytecode = True
         os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -10512,6 +12448,28 @@ def core_parser() -> argparse.ArgumentParser:
     trial_close_parser = sub.add_parser("trial-close-reservation")
     trial_close_parser.add_argument("state")
     trial_close_parser.add_argument("--run-id", required=True)
+    standing_init_parser = sub.add_parser("standing-init")
+    standing_init_parser.add_argument("state")
+    standing_init_parser.add_argument("--run-id", required=True)
+    standing_init_parser.add_argument("--execution-policy", required=True)
+    standing_init_parser.add_argument("--execution-policy-commit", required=True)
+    standing_init_parser.add_argument("--acceptance-record", required=True)
+    standing_init_parser.add_argument("--acceptance-publication-commit", required=True)
+    standing_init_parser.add_argument("--source-head", required=True)
+    standing_record_parser = sub.add_parser("standing-record")
+    standing_record_parser.add_argument("state")
+    standing_record_parser.add_argument("--run-id", required=True)
+    standing_record_parser.add_argument("--event-id", required=True)
+    standing_record_parser.add_argument("--event-type", choices=sorted(STANDING_EVENT_TYPES), required=True)
+    standing_record_parser.add_argument("--evidence-file", required=True)
+    standing_record_parser.add_argument("--target-digest", default="")
+    standing_record_parser.add_argument("--elapsed-seconds", type=float, default=0.0)
+    standing_record_parser.add_argument("--review-receipt")
+    standing_record_parser.add_argument("--review-resource-manifest")
+    standing_record_parser.add_argument("--handoff-attestation")
+    standing_close_parser = sub.add_parser("standing-close-reservation")
+    standing_close_parser.add_argument("state")
+    standing_close_parser.add_argument("--run-id", required=True)
     control_init_parser = sub.add_parser("execution-control-init")
     control_init_parser.add_argument("--repository-id", type=int, required=True)
     control_init_parser.add_argument("--repository-full-name", required=True)
