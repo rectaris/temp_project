@@ -221,8 +221,51 @@ def _file_edit_guard_module(cwd: Path):
     policy = json.loads(policy_raw) if policy_raw is not None else {}
     if not isinstance(policy, dict):
         raise GuardUnavailable("published file-edit startup policy is not an object")
-    if policy.get("policy_version") in {"necessity-1", "necessity-2"} and "controller_adoption_commit" not in policy:
-        raise GuardUnavailable("published prospective startup policy omits controller adoption")
+    if "controller_adoption_commit" not in policy:
+        # Whether this policy is an admitted prospective policy at all
+        # is the published controller's common judgment, not a list of
+        # generation names kept here: ask the shape check the published
+        # core carries, with the adoption slot filled by its unset
+        # value, so a policy of any admitted generation that omits the
+        # adoption is refused the same way. A shape failure must not
+        # downgrade a policy that declares an admitted generation into
+        # a legacy one: the declared generation, judged against the
+        # generation names the published core itself exports, already
+        # makes it prospective, and a second malformed field is a
+        # reason to refuse, never a route around the startup gate.
+        # Only a policy that declares no admitted generation and that
+        # the shape check does not admit is not a prospective startup
+        # policy, and the handling below (no pin, no startup gate)
+        # stays unchanged for it.
+        declared = policy.get("policy_version")
+        admitted = declared in {"necessity-1", "necessity-2"}
+        core_relative = next((candidate for candidate in (
+            ".project-agent-workflow/scripts/execution-state-core.py",
+            "scripts/execution-state-core.py",
+            ".project-agent-workflow/scripts/plan-execution-state.py",
+            "scripts/plan-execution-state.py",
+        ) if object_bytes(source, candidate, optional=True) is not None), None)
+        if core_relative is not None:
+            core = module_from(source, core_relative,
+                               "file_edit_startup_policy_" + str(abs(hash(root))))
+            generations = {
+                value for name in (
+                    "NECESSITY_POLICY_VERSION",
+                    "NECESSITY_POLICY_VERSION_2",
+                    "NECESSITY_POLICY_VERSION_3",
+                ) if isinstance((value := getattr(core, name, None)), str)
+            }
+            if declared in generations:
+                admitted = True
+            shape = getattr(core, "necessity_policy_shape", None)
+            if shape is not None:
+                try:
+                    shape({**policy, "controller_adoption_commit": None})
+                    admitted = True
+                except Exception:
+                    pass
+        if admitted:
+            raise GuardUnavailable("published prospective startup policy omits controller adoption")
     pin = policy.get("controller_adoption_commit")
     if pin is None:
         return guard_module(cwd)

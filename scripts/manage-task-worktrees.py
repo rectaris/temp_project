@@ -2130,6 +2130,38 @@ _PRE_TRIAL_CORE_BLOBS = frozenset({
 })
 
 
+def _policy_generation(policy: dict) -> str | None:
+    """The admitted generation of one published policy value.
+
+    These publication paths read the policy plainly, before any
+    controller is loaded, so the judgment must not execute any core:
+    the physical core beside this command is only authenticated
+    against its adopted Git bytes further down this path, and running
+    it here would execute unauthenticated working-tree code before
+    that check. No execution is needed for the answer either. The
+    core's common shape judgment admits a policy only when its
+    declared version equals the generation it returns, and a value
+    the shape judgment cannot admit (a minimal legacy value included)
+    was always judged by its declared generation here, so the
+    declared version string is the judgment's result in every case.
+    The operational controller path, which re-reads the policy in
+    full through the authenticated controller, remains the decider
+    for anything this plain reading lets through.
+    """
+    value = policy.get("policy_version")
+    return value if isinstance(value, str) else None
+
+
+def _first_policy_generation() -> str:
+    # The first admitted generation: the core's
+    # NECESSITY_POLICY_VERSION, whose value has been "necessity-1"
+    # since the prospective policy was introduced. It is spelled out
+    # here rather than read from the physical core, for the same
+    # reason _policy_generation executes nothing: that core is not
+    # authenticated yet at this point in the publication path.
+    return "necessity-1"
+
+
 def _pre_trial_legacy_publication(target: Path, policy: dict,
                                   core_row: bytes) -> bool:
     """Whether this direct-task publication plainly belongs to a
@@ -2149,7 +2181,7 @@ def _pre_trial_legacy_publication(target: Path, policy: dict,
     publication no trial can bind. Anything that cannot be read
     plainly keeps the existing authenticated path.
     """
-    if policy.get("policy_version") != "necessity-1":
+    if _policy_generation(policy) != _first_policy_generation():
         return False
     fields = core_row.split(b"\t", 1)[0].split(b" ")
     if len(fields) != 3 or fields[1] != b"blob":
@@ -2241,7 +2273,7 @@ def canonical_serial_publication(
     if not isinstance(policy, dict):
         raise WorktreeError("published execution policy is not an object")
     if "controller_adoption_commit" not in policy:
-        if policy.get("policy_version") == "necessity-1":
+        if _policy_generation(policy) == _first_policy_generation():
             raise WorktreeError("published prospective policy omits controller adoption")
         yield
         return
@@ -2370,10 +2402,30 @@ def canonical_serial_publication(
                                 raise WorktreeError(
                                     "the control record's accepted trial "
                                     "is missing from its reservations")
+                    # The shared control record holds standing
+                    # (schema 10) executions beside trials: a bound
+                    # entry whose execution record is a standing one
+                    # is read by the standing reader, never by the
+                    # trial reader. The reservation and accepted-commit
+                    # handling around the read is already shared,
+                    # because both forms register in the same record.
+                    standing_runs: set[str] = set()
+                    if hasattr(controller, "control_read_record") and hasattr(
+                            controller, "STANDING_SCHEMA_VERSION"):
+                        _record_path, control_record = controller.control_read_record(target)
+                        standing_runs = {
+                            run_id for run_id, execution in control_record["executions"].items()
+                            if execution.get("schema_version") == controller.STANDING_SCHEMA_VERSION}
                     for entry in binding_entries:
                         state_file = Path(entry["state_path"])
                         stored_state = controller.cloud_json(
                             controller.necessity_private_read(state_file))
+                        if entry["run_id"] in standing_runs:
+                            trial_state, _evidence = controller.standing_read_state(
+                                state_file, stored_state, root=target)
+                            if trial_state["current_work"]["accepted_commit"] == accepted_commit:
+                                accepted.append(trial_state)
+                            continue
                         if "root" in inspect.signature(
                                 controller.trial_read_state).parameters:
                             # The redesigned controller confirms the
@@ -2416,7 +2468,7 @@ def canonical_serial_publication(
                     controller.necessity_operation(
                         SimpleNamespace(command="check", state=str(state_path),
                             run_id=state["run_id"], operation="completion", plan=None,
-                            implementation_mode="parent_direct"),
+                            implementation_mode=state["implementation_mode"]),
                         state,
                     )
                     committed = controller.git_output(
