@@ -2,6 +2,18 @@
 
 ## 未リリース
 
+- 定義の組み替え（全面委任）の段階1として、恒常の委任の記録の形（schema 10）を追加した（Issue #297）。
+  実行管理の中心（scripts/execution-state-core.py）に、恒常の委任の実行の記録を扱う処理を足した。
+  恒常の委任の開始は、作業ごとの受け入れ記録（docs/agent/delegated-write-executions/ 以下に置く）に基づく。
+  受け入れ記録には、依頼元の Issue、作業の識別と内容の改訂を表す値、決めた仕様と判断の根拠、開始時点の対象コミット、書き込み範囲、受け入れ条件と必須の検証、採用済みの方針の同一性、所有者に残された判断とその状態を記録する。
+  許可の範囲は試行と同じである（Tier 1 だけ、profile は scoped_worker と fast_scoped_worker だけ、risk と ambiguity はどちらも high を含まないこと、検証の経路は vps_handoff だけ）。
+  開始の権利は、作業の識別と内容の改訂を表す値から決まる固定の値で表し、一度だけ使える（終わった実行の開始の権利は復活しない）。
+  実行の管理記録の予約は試行と恒常で共有し、同時に開いている委任の実行は全体で1つだけである。
+  独立レビューの受け取りと、検証の引き渡しの証明は、試行の承認 ID を含まない形にした。
+  方針ファイル（docs/agent/delegation-policy.json）の値は変えていない（necessity-2 のまま）ため、schema 10 の開始が実際に可能になるのは、段階4で necessity-3 が採用された後である。
+  既存の schema 8・9 の記録の読み取りと照合の動きは変えていない。
+  配布側の固定対象ファイル（Issue #288）には触っていない。
+
 - 定義の組み替え（全面委任）の段階1として、方針の世代の解釈を分離し、共通の判定の土台を作った（Issue #293）。
   実行管理の中心（scripts/execution-state-core.py）が、方針の新しい世代 necessity-3（schema_version 3、policy_version necessity-3）を読めるようにした。
   necessity-3 の方針では、既定の実行の形は Codex が取りまとめる形を表す値（codex_coordinated）であり、書き込み委任の許可は試行だけの許可（state が trial）から恒常の許可（state が standing）へ替わる。

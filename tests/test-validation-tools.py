@@ -10,6 +10,7 @@ from validation_tools.execution_state_core import (
     DelegatedWriteTrialTest,
     NecessityExecutionTest,
     SpecificationAliasTest,
+    StandingDelegatedWriteTest,
 )
 from validation_tools.external import RootExternalServicePolicyTest
 from validation_tools.generated import (
