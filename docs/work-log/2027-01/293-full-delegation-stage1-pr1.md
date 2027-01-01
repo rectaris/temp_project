@@ -32,6 +32,8 @@ necessity-3 で親の直接実行の開始を認めないのは、設計文書4.
 それ以外の項目（所有者の指示、安全の固定値、過去の記録への参照など）が変わった場合は拒否する。
 世代を飛ばす変更（necessity-1 から necessity-3）と、格下げ（necessity-3 から necessity-2）も拒否する。
 - テスト（tests/validation_tools/execution_state_core.py の DelegatedWriteTrialTest）に、確認を3件足した。
+あわせて、新しいテスト3件をシャード割り当て表（tests/validation-tools-assignment.json）へ登録した。
+割り当て表に無いテストがあると CI の validate-tests-tools が止まるためであり、前例（Issue #278 の修正）と同じ形で、近い性質の既存テストと同じシャードへ行を足した。
   - necessity-3 の方針が、固定値どおりの場合だけ読み取れること（試行の state のまま、親の直接実行の形、profile の削減、版の印の食い違いは拒否）。
   - published_policy が、necessity-3 への1段だけを受け付けること（所有者の指示の変更、世代の飛ばし、格下げは拒否）。
   - 許可される開始の判定が、世代ごとに上記のとおりになること。
@@ -47,6 +49,9 @@ necessity-3 での開始の処理は足していない（段階1の PR-2 で、s
   - DelegatedWriteTrialTest の全体が合格した。
   - 対象ファイル2件の Python の lint（scripts/lint-python.py を、この複製の .venv で実行）が合格した。
   - scripts/check-copier-template.py が合格した。
+- PR の CI の最初の実行では、validate-tests-tools の全シャードが不合格になった。
+理由は、新しいテスト3件がシャード割り当て表に無いことであり、テスト自体の失敗ではない。
+割り当て表へ登録し、シャードの照合（tests/validation-tools-shard.py の --check-only）が通ることを確認して、再実行に回した。
 
 ## この変更に含めないこと
 
