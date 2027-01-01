@@ -5047,6 +5047,15 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         value["write_delegation"] = json.loads(json.dumps(STATE_MODULE.NECESSITY_WRITE_DELEGATION))
         return value
 
+    def policy_v3(self, adoption=None):
+        value = self.policy_v2(adoption)
+        value["schema_version"] = 3
+        value["policy_version"] = "necessity-3"
+        value["execution_mode"] = STATE_MODULE.STANDING_EXECUTION_MODE
+        value["write_delegation"] = json.loads(
+            json.dumps(STATE_MODULE.NECESSITY_WRITE_DELEGATION_STANDING))
+        return value
+
     def read_policy(self, commit, *, adopted=False):
         with chdir(self.repo):
             return STATE_MODULE.necessity_policy(
@@ -5103,6 +5112,96 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with chdir(self.repo):
             with self.assertRaises(STATE_MODULE.StateError):
                 STATE_MODULE.published_policy(old, self.read_policy(third, adopted=True))
+
+    def test_necessity3_policy_reads_only_the_canonical_standing_permission(self):
+        self.write_policy(self.policy_v3())
+        self.commit_all("policy v3")
+        policy = self.read_policy(None)
+        self.assertEqual(policy["value"]["policy_version"], "necessity-3")
+        self.assertEqual(policy["value"]["execution_mode"],
+                         STATE_MODULE.STANDING_EXECUTION_MODE)
+        # The trial state is not the standing permission: a necessity-3
+        # policy still carrying the one-shot trial state is refused.
+        trial_state = self.policy_v3()
+        trial_state["write_delegation"] = json.loads(
+            json.dumps(STATE_MODULE.NECESSITY_WRITE_DELEGATION))
+        self.write_policy(trial_state)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        # The standing form does not admit the parent-direct form.
+        parent_form = self.policy_v3()
+        parent_form["execution_mode"] = "parent_direct"
+        self.write_policy(parent_form)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        # A narrowed profile list weakens the fixed permission.
+        weakened = self.policy_v3()
+        weakened["write_delegation"]["profiles"] = ["scoped_worker"]
+        self.write_policy(weakened)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+        # The version markers must advance together.
+        mismatched = self.policy_v3()
+        mismatched["policy_version"] = "necessity-2"
+        self.write_policy(mismatched)
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.read_policy(None)
+
+    def test_published_policy_accepts_only_the_necessity3_step(self):
+        (self.repo / "seed.txt").write_text("seed\n")
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v2(control))
+        first = self.commit_all("policy v2")
+        old = self.read_policy(first, adopted=True)
+        self.write_policy(self.policy_v3(first))
+        second = self.commit_all("policy v3")
+        current = self.read_policy(second, adopted=True)
+        with chdir(self.repo):
+            STATE_MODULE.published_policy(old, current)
+        # An owner change inside the step is refused.
+        changed = self.policy_v3(first)
+        changed["owner_instruction"] = "A different owner instruction."
+        self.write_policy(changed)
+        third = self.commit_all("policy v3 changed")
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.published_policy(old, self.read_policy(third, adopted=True))
+        # Skipping a generation (necessity-1 straight to necessity-3) is
+        # refused.
+        self.write_policy(self.policy_v1(control))
+        fourth = self.commit_all("policy v1 again")
+        older = self.read_policy(fourth, adopted=True)
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.published_policy(older, current)
+        # Going back from necessity-3 to necessity-2 is refused.
+        with chdir(self.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.published_policy(current, old)
+
+    def test_policy_permissions_follow_the_generation(self):
+        self.write_policy(self.policy_v1())
+        self.commit_all("policy v1")
+        first = STATE_MODULE.necessity_policy_permissions(self.read_policy(None)["value"])
+        self.assertEqual(first, {
+            "generation": "necessity-1", "execution_mode": "parent_direct",
+            "parent_direct_start": True, "trial_start": False, "standing_start": False,
+        })
+        self.write_policy(self.policy_v2())
+        self.commit_all("policy v2")
+        second = STATE_MODULE.necessity_policy_permissions(self.read_policy(None)["value"])
+        self.assertEqual(second, {
+            "generation": "necessity-2", "execution_mode": "parent_direct",
+            "parent_direct_start": True, "trial_start": True, "standing_start": False,
+        })
+        self.write_policy(self.policy_v3())
+        self.commit_all("policy v3")
+        third = STATE_MODULE.necessity_policy_permissions(self.read_policy(None)["value"])
+        self.assertEqual(third, {
+            "generation": "necessity-3",
+            "execution_mode": STATE_MODULE.STANDING_EXECUTION_MODE,
+            "parent_direct_start": False, "trial_start": False, "standing_start": True,
+        })
 
     def trial_record(self, source_head="a" * 40):
         scope = ["scripts/lint-project-workflow.sh", "tests/smoke.sh"]
