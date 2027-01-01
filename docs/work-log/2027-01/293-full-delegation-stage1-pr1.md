@@ -52,6 +52,12 @@ necessity-3 での開始の処理は足していない（段階1の PR-2 で、s
 - PR の CI の最初の実行では、validate-tests-tools の全シャードが不合格になった。
 理由は、新しいテスト3件がシャード割り当て表に無いことであり、テスト自体の失敗ではない。
 割り当て表へ登録し、シャードの照合（tests/validation-tools-shard.py の --check-only）が通ることを確認して、再実行に回した。
+- レビューで指摘が1件（P2）あった。
+方針の読み取りを necessity-3 へ広げたことで、既存の親の直接実行の開始の経路（necessity_init）が、necessity-3 の方針でも schema 8 の実行を作れてしまう、という内容である。
+妥当と確認した。
+対処として、necessity_init で方針の読み取りの直後に necessity_policy_permissions の parent_direct_start を確認し、許可されていない世代では拒否するようにした（コミット 57c4b9e4、CI の自動修復による対応をこちらで検証した）。
+回帰テスト（test_necessity_admission_refuses_parent_direct_under_necessity3）も追加され、対象を絞った実行で合格を確認した。
+そのテストもシャード割り当て表へ登録した。
 
 ## この変更に含めないこと
 
