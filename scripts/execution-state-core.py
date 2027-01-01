@@ -4008,6 +4008,103 @@ def validate_write_delegation(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or value != NECESSITY_WRITE_DELEGATION:
         raise StateError("unsupported or weakened delegated-write trial permission")
     return value
+
+
+# Policy necessity-3 (schema_version 3) is the standing form adopted for
+# full delegation (ADR-D025, Issue #293): the default execution form
+# becomes the Codex-coordinated form and the delegated-write permission
+# becomes standing instead of a one-shot trial. The admitted scope is
+# exactly the necessity-2 trial scope (design section 4.2); only the
+# state and the execution form change. Reading a necessity-3 policy
+# never starts anything by itself: schema 10 starts are added separately
+# and stay refused until the standing form is adopted.
+NECESSITY_POLICY_VERSION_3 = "necessity-3"
+NECESSITY_POLICY_KEYS_V3 = NECESSITY_POLICY_KEYS_V2
+STANDING_EXECUTION_MODE = "codex_coordinated"
+NECESSITY_WRITE_DELEGATION_STANDING = {
+    **NECESSITY_WRITE_DELEGATION, "state": "standing",
+}
+
+
+def validate_standing_write_delegation(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict) or value != NECESSITY_WRITE_DELEGATION_STANDING:
+        raise StateError("unsupported or weakened standing delegated-write permission")
+    return value
+
+
+def necessity_policy_shape(parsed: Any) -> tuple[dict[str, Any], str]:
+    """Validate the exact admitted shape of one prospective policy.
+
+    Returns the exact-checked value together with its policy
+    generation. This is the single place that interprets a policy
+    generation: every generation keeps its own admitted key set,
+    version markers, execution form and delegated-write permission, and
+    a shape matching no generation is refused, so a weakened or widened
+    policy never reaches the callers that trust the validated value.
+    """
+    if not isinstance(parsed, dict):
+        raise StateError("prospective policy is not an object")
+    if set(parsed) == NECESSITY_POLICY_KEYS:
+        value = cloud_exact(parsed, NECESSITY_POLICY_KEYS, "prospective policy")
+        if (type(value["schema_version"]) is not int or value["schema_version"] != 1
+                or value["policy_version"] != NECESSITY_POLICY_VERSION):
+            raise StateError("unsupported or weakened prospective policy")
+        generation = NECESSITY_POLICY_VERSION
+    elif set(parsed) == NECESSITY_POLICY_KEYS_V2:
+        value = cloud_exact(parsed, NECESSITY_POLICY_KEYS_V2, "prospective policy")
+        if type(value["schema_version"]) is not int or value["schema_version"] not in (2, 3):
+            raise StateError("unsupported or weakened prospective policy")
+        if value["schema_version"] == 2:
+            if value["policy_version"] != NECESSITY_POLICY_VERSION_2:
+                raise StateError("unsupported or weakened prospective policy")
+            validate_write_delegation(value["write_delegation"])
+            generation = NECESSITY_POLICY_VERSION_2
+        else:
+            if value["policy_version"] != NECESSITY_POLICY_VERSION_3:
+                raise StateError("unsupported or weakened prospective policy")
+            validate_standing_write_delegation(value["write_delegation"])
+            generation = NECESSITY_POLICY_VERSION_3
+    else:
+        raise StateError("unsupported or weakened prospective policy")
+    expected_mode = (STANDING_EXECUTION_MODE if generation == NECESSITY_POLICY_VERSION_3
+                     else "parent_direct")
+    if (value["repeat_policy"] != "necessity"
+            or value["execution_mode"] != expected_mode
+            or value["safety"] != NECESSITY_SAFETY
+            or type(value["unknown_historical_consumption"]) is not bool):
+        raise StateError("unsupported or weakened prospective policy")
+    return value, generation
+
+
+def necessity_policy_permissions(value: dict[str, Any]) -> dict[str, Any]:
+    """Derive the starts one validated policy value admits.
+
+    The input must already have passed necessity_policy_shape (directly
+    or through necessity_policy). This is the single place that turns a
+    policy generation into the execution forms and delegated-write
+    starts it permits, so policy readers stop re-deriving the answer
+    from raw policy fields. A standing policy admits no parent-direct
+    start: work that fails the standing conditions stops and is
+    reported, never silently taken over by the parent (design 4.3).
+    """
+    generation = value["policy_version"]
+    permissions = {
+        "generation": generation,
+        "execution_mode": value["execution_mode"],
+        "parent_direct_start": False,
+        "trial_start": False,
+        "standing_start": False,
+    }
+    if generation == NECESSITY_POLICY_VERSION:
+        permissions["parent_direct_start"] = True
+    elif generation == NECESSITY_POLICY_VERSION_2:
+        permissions["parent_direct_start"] = True
+        permissions["trial_start"] = True
+    elif generation == NECESSITY_POLICY_VERSION_3:
+        permissions["standing_start"] = True
+    else:
+        raise StateError("unsupported or weakened prospective policy")
+    return permissions
 NECESSITY_WORK_KEYS = {
     "route", "preflight", "review", "assessment", "open_review",
     "open_correction", "failure", "diagnosis", "focused", "authoritative",
@@ -4144,26 +4241,7 @@ def necessity_policy(path: str, commit: str | None, *, adopted: bool,
     if len(raw) > MAX_BYTES:
         raise StateError("execution policy exceeds its individual bound")
     parsed = cloud_json(raw)
-    if not isinstance(parsed, dict):
-        raise StateError("prospective policy is not an object")
-    if set(parsed) == NECESSITY_POLICY_KEYS:
-        value = cloud_exact(parsed, NECESSITY_POLICY_KEYS, "prospective policy")
-        if (type(value["schema_version"]) is not int or value["schema_version"] != 1
-                or value["policy_version"] != NECESSITY_POLICY_VERSION):
-            raise StateError("unsupported or weakened prospective policy")
-    elif set(parsed) == NECESSITY_POLICY_KEYS_V2:
-        value = cloud_exact(parsed, NECESSITY_POLICY_KEYS_V2, "prospective policy")
-        if (type(value["schema_version"]) is not int or value["schema_version"] != 2
-                or value["policy_version"] != NECESSITY_POLICY_VERSION_2):
-            raise StateError("unsupported or weakened prospective policy")
-        validate_write_delegation(value["write_delegation"])
-    else:
-        raise StateError("unsupported or weakened prospective policy")
-    if (value["repeat_policy"] != "necessity"
-            or value["execution_mode"] != "parent_direct"
-            or value["safety"] != NECESSITY_SAFETY
-            or type(value["unknown_historical_consumption"]) is not bool):
-        raise StateError("unsupported or weakened prospective policy")
+    value, _generation = necessity_policy_shape(parsed)
     references = value["historical_references"]
     if not isinstance(references, list) or len(references) > 8:
         raise StateError("historical references must be bounded pointers, not raw history")
@@ -4362,7 +4440,27 @@ def published_policy(old: Any, current: dict[str, Any], *, root: Path | None = N
     old_value, current_value = dict(old["value"]), dict(current["value"])
     old_control = old_value.pop("controller_adoption_commit")
     current_control = current_value.pop("controller_adoption_commit")
-    if set(old["value"]) == set(current["value"]):
+    if (set(old["value"]) == NECESSITY_POLICY_KEYS_V2
+            and set(current["value"]) == NECESSITY_POLICY_KEYS_V3
+            and old_value.get("policy_version") == NECESSITY_POLICY_VERSION_2
+            and current_value.get("policy_version") == NECESSITY_POLICY_VERSION_3):
+        # The necessity-3 step: a record bound to a necessity-2 policy
+        # stays readable after the standing form is adopted. Only the
+        # version markers, the execution form and the delegated-write
+        # state may change, exactly to their necessity-3 fixed values;
+        # every owner, safety and historical value must remain
+        # identical, which the byte comparison below enforces on the
+        # fields left after these pops.
+        if (old_value.pop("schema_version") != 2
+                or old_value.pop("policy_version") != NECESSITY_POLICY_VERSION_2
+                or current_value.pop("schema_version") != 3
+                or current_value.pop("policy_version") != NECESSITY_POLICY_VERSION_3
+                or old_value.pop("execution_mode") != "parent_direct"
+                or current_value.pop("execution_mode") != STANDING_EXECUTION_MODE):
+            raise StateError("retained policy version transition is not the admitted necessity-3 step")
+        validate_write_delegation(old_value.pop("write_delegation"))
+        validate_standing_write_delegation(current_value.pop("write_delegation"))
+    elif set(old["value"]) == set(current["value"]):
         pass
     elif set(old["value"]) == NECESSITY_POLICY_KEYS and set(current["value"]) == NECESSITY_POLICY_KEYS_V2:
         # Historical split: a schema 8 record bound to necessity-1 stays
