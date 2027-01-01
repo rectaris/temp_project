@@ -842,16 +842,31 @@ def _accept_policy(s, repository, raw):
     # authority, because the permissions check admits the state only
     # through its parent-direct form.
     api = _load(s.scripts / "execution-state-core.py", "policy_acceptance")
-    try:
-        _value, _generation = api.necessity_policy_shape(value)
-        permissions = api.necessity_policy_permissions(value)
-    except api.StateError as exc:
-        raise RepairError(
-            "only the existing adopted canonical parent-direct execution is supported") from exc
-    if (type(raw.get("schema_version")) is not int
-            or raw["schema_version"] != api.NECESSITY_SCHEMA_VERSION
-            or not permissions["parent_direct_start"]
-            or raw.get("implementation_mode") != value.get("execution_mode")):
+    if (callable(getattr(api, "necessity_policy_shape", None))
+            and callable(getattr(api, "necessity_policy_permissions", None))):
+        try:
+            _value, _generation = api.necessity_policy_shape(value)
+            permissions = api.necessity_policy_permissions(value)
+        except api.StateError as exc:
+            raise RepairError(
+                "only the existing adopted canonical parent-direct execution is supported") from exc
+        if (type(raw.get("schema_version")) is not int
+                or raw["schema_version"] != api.NECESSITY_SCHEMA_VERSION
+                or not permissions["parent_direct_start"]
+                or raw.get("implementation_mode") != value.get("execution_mode")):
+            raise RepairError("only the existing adopted canonical parent-direct execution is supported")
+    elif (type(raw.get("schema_version")) is not int or raw["schema_version"] != 8
+            or raw.get("implementation_mode") != "parent_direct"
+            or value.get("execution_mode") != "parent_direct"
+            or value.get("policy_version") not in {"necessity-1", "necessity-2"}):
+        # A core that predates the shared policy judgment (such as the
+        # frozen v1.12.0 distribution core) cannot answer the common
+        # questions. For those cores only, keep the direct judgment
+        # this route used before the shared judgment existed, with the
+        # same admitted set: the schema 8 parent-direct state form and
+        # a necessity-1 or necessity-2 parent-direct policy. The exact
+        # policy bytes are still bound by the digest and committed-byte
+        # comparison below, in both branches.
         raise RepairError("only the existing adopted canonical parent-direct execution is supported")
     s.intake.fingerprint(policy.get("digest"), "adopted policy digest")
     if policy["path"] != "docs/agent/delegation-policy.json":
