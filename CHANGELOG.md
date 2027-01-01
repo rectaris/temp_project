@@ -2,6 +2,16 @@
 
 ## 未リリース
 
+- 定義の組み替え（全面委任）の段階1として、方針の世代の解釈を分離し、共通の判定の土台を作った（Issue #293）。
+  実行管理の中心（scripts/execution-state-core.py）が、方針の新しい世代 necessity-3（schema_version 3、policy_version necessity-3）を読めるようにした。
+  necessity-3 の方針では、既定の実行の形は Codex が取りまとめる形を表す値（codex_coordinated）であり、書き込み委任の許可は試行だけの許可（state が trial）から恒常の許可（state が standing）へ替わる。
+  許可の範囲は necessity-2 の試行の範囲のままである（Tier 1 だけ、capability は bounded_implementation だけ、profile は scoped_worker と fast_scoped_worker だけ、risk と ambiguity はどちらも high を含まないこと、検証の経路は vps_handoff だけ）。
+  方針の形の確認と、許可される開始の判定を、共通の処理として切り出した。
+  過去の記録の照合では、necessity-2 から necessity-3 への1段だけを受け付け、それ以外の項目が変わった場合は拒否するようにした。
+  方針ファイル（docs/agent/delegation-policy.json）の値は変えていない（necessity-2 のまま）ため、現在の動きは変わらない。
+  necessity-3 での開始の処理は、段階1の後続の作業で足す。
+  配布側の固定対象ファイル（Issue #288）には触っていない。
+
 - 書き込み委任の試行の仕組みを、通常の配布から切り離した（Issue #288）。
   配布側（template/ 以下）のうち、v1.12.0 から v1.13.3 の間で変わった10ファイルを、v1.12.0 の内容に戻して固定した。
   この10ファイルがその期間の配布側の変更のすべてであるため、配布内容全体は v1.12.0 の配布内容と一致する。
