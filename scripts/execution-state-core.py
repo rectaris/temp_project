@@ -6026,6 +6026,8 @@ def necessity_init(args: argparse.Namespace, *, root: Path | None = None) -> Non
         raise StateError("invalid prospective run identity")
     policy = necessity_policy(args.execution_policy, args.execution_policy_commit, adopted=True,
                               root=root)
+    if not necessity_policy_permissions(policy["value"])["parent_direct_start"]:
+        raise StateError("prospective parent-direct admission is not permitted by the adopted policy generation")
     necessity_verify_control(policy, root=root)
     trial_require_no_active_reservation(root=root)
     if not args.reviewer_registry:

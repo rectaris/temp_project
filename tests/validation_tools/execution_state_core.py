@@ -1151,6 +1151,34 @@ class NecessityExecutionTest(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertFalse(self.lifecycle.exists())
 
+    def test_necessity_admission_refuses_parent_direct_under_necessity3(self):
+        # A necessity-3 (standing) policy admits no parent-direct start
+        # (necessity_policy_permissions: parent_direct_start is False),
+        # so both parent-direct admission paths must refuse it instead
+        # of creating a schema-8 parent-direct execution under it.
+        self.setup_policy()
+        self.policy["schema_version"] = 3
+        self.policy["policy_version"] = "necessity-3"
+        self.policy["execution_mode"] = STATE_MODULE.STANDING_EXECUTION_MODE
+        self.policy["write_delegation"] = json.loads(
+            json.dumps(STATE_MODULE.NECESSITY_WRITE_DELEGATION_STANDING))
+        self.policy_file.write_text(json.dumps(self.policy))
+        self.source = self.commit("Adopt necessity-3 policy")
+        refused = self.initialize(check=False)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("not permitted by the adopted policy generation", refused.stderr)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.lifecycle.exists())
+        prepared = self.cli("prepare-parent-direct", self.state, "--run-id", self.run_id,
+            "--plan", "docs/plan/active/001-test.md", "--source-head", self.source,
+            "--lifecycle-state", self.lifecycle, "--reviewer-registry", self.f.registry,
+            "--continuation-registry", self.base / "unused-necessity3-continuations.jsonl",
+            check=False)
+        self.assertNotEqual(prepared.returncode, 0, prepared.stdout)
+        self.assertIn("not permitted by the adopted policy generation", prepared.stderr)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.lifecycle.exists())
+
     def test_necessity_admission_waits_for_the_control_record_lock(self):
         # Schema 8 admission holds the execution control record's
         # lock from its final trial check through the state and index
