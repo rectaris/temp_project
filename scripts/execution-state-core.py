@@ -7237,15 +7237,28 @@ def control_write_record(path: Path, record: dict) -> None:
     record["update_counter"] = body["update_counter"]
 
 
-def control_pending_payload_path(record_path: Path, operation_id: str) -> Path:
+def control_pending_payload_path(record_path: Path, scope: str,
+                                 operation_id: str) -> Path:
     """The immutable payload file a pending operation fixed before its
     marker: the verified bytes the operation will install, held beside
-    the record body and named from the operation identity alone."""
+    the record body and named from the scope that owns the operation
+    together with the operation identity.
+
+    The scope is the identity of the execution the operation belongs
+    to (its run identity). Operation identities are unique only within
+    one execution — event identities repeat across trials — so naming
+    the file from the operation identity alone let one execution's
+    retained payload block a later, different execution that reused
+    the identity. The scope is a required argument so no caller can
+    derive a payload location without naming the owning execution.
+    """
     stem = record_path.with_suffix("")
-    return Path(str(stem) + ".pending-" + digest(operation_id).removeprefix("sha256:"))
+    return Path(str(stem) + ".pending-" + digest(
+        scope + "\n" + operation_id).removeprefix("sha256:"))
 
 
-def control_write_pending_payload(record_path: Path, operation_id: str,
+def control_write_pending_payload(record_path: Path, scope: str,
+                                  operation_id: str,
                                   payload: bytes) -> str:
     """Fix a pending operation's payload before its marker is recorded.
 
@@ -7254,7 +7267,7 @@ def control_write_pending_payload(record_path: Path, operation_id: str,
     bytes under the same operation identity stop the operation.
     Returns the payload digest the marker records.
     """
-    path = control_pending_payload_path(record_path, operation_id)
+    path = control_pending_payload_path(record_path, scope, operation_id)
     if path.exists():
         if path.is_symlink() or not path.is_file():
             raise StateError("the pending operation payload is not a regular file")
@@ -7267,7 +7280,7 @@ def control_write_pending_payload(record_path: Path, operation_id: str,
     return digest(payload)
 
 
-def control_retained_pending_payload(record_path: Path,
+def control_retained_pending_payload(record_path: Path, scope: str,
                                      operation_id: str) -> bytes | None:
     """The payload already fixed for an operation, when one is retained.
 
@@ -7278,7 +7291,7 @@ def control_retained_pending_payload(record_path: Path,
     them instead of regenerating the operation's content; no marker
     means no other state has been fixed for the operation yet.
     """
-    path = control_pending_payload_path(record_path, operation_id)
+    path = control_pending_payload_path(record_path, scope, operation_id)
     if path.is_symlink():
         raise StateError("the pending operation payload is not a regular file")
     if not path.exists():
@@ -7288,8 +7301,10 @@ def control_retained_pending_payload(record_path: Path,
     return necessity_private_read(path, CONTROL_PAYLOAD_MAX_BYTES)
 
 
-def control_read_pending_payload(record_path: Path, pending: dict) -> bytes:
-    path = control_pending_payload_path(record_path, pending["operation_id"])
+def control_read_pending_payload(record_path: Path, scope: str,
+                                 pending: dict) -> bytes:
+    path = control_pending_payload_path(
+        record_path, scope, pending["operation_id"])
     if not path.is_file() or path.is_symlink():
         raise StateError("the pending operation payload is missing")
     payload = necessity_private_read(path, CONTROL_PAYLOAD_MAX_BYTES)
@@ -7298,8 +7313,10 @@ def control_read_pending_payload(record_path: Path, pending: dict) -> bytes:
     return payload
 
 
-def control_delete_pending_payload(record_path: Path, operation_id: str) -> None:
-    control_pending_payload_path(record_path, operation_id).unlink(missing_ok=True)
+def control_delete_pending_payload(record_path: Path, scope: str,
+                                   operation_id: str) -> None:
+    control_pending_payload_path(
+        record_path, scope, operation_id).unlink(missing_ok=True)
 
 
 TRIAL_SCHEMA_VERSION = 9
@@ -8230,7 +8247,7 @@ def trial_reserve_approval(root: Path, approval_id: str, *, run_id: str, state_p
         # unrecoverable half-registered execution.
         operation_id = "trial-start:" + run_id
         payload_digest = control_write_pending_payload(
-            path, operation_id, start_payload)
+            path, run_id, operation_id, start_payload)
         pending = {
             "operation_id": operation_id,
             "kind": "trial_start",
@@ -8304,7 +8321,8 @@ def control_confirm_trial_genesis(root: Path, state: dict[str, Any], *,
     entry["pending_operation"] = None
     control_write_record(path, record)
     if pending is not None:
-        control_delete_pending_payload(path, pending["operation_id"])
+        control_delete_pending_payload(
+            path, state["run_id"], pending["operation_id"])
 
 
 def control_sync_execution(record: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
@@ -8661,7 +8679,7 @@ def trial_complete_pending_start(args: argparse.Namespace, *, root: Path, path: 
             or entry["approval_id"] != binding["approval_id"]
             or entry["state_path"] != str(path)):
         raise StateError("the pending trial start does not bind this trial")
-    payload = control_read_pending_payload(record_path, pending)
+    payload = control_read_pending_payload(record_path, args.run_id, pending)
     saved = cloud_json(payload)
     if not isinstance(saved, dict) or saved.get("schema_version") != TRIAL_SCHEMA_VERSION:
         raise StateError("the pending trial start payload is not a trial state")
@@ -8863,7 +8881,7 @@ def trial_init(args: argparse.Namespace, *, root: Path | None = None) -> None:
     # saved genesis (its random store identity included) instead of
     # generating a new start whose bytes could never match it.
     retained_start = control_retained_pending_payload(
-        record_path, "trial-start:" + args.run_id)
+        record_path, args.run_id, "trial-start:" + args.run_id)
     retained_state = None
     if retained_start is not None:
         saved_start = cloud_json(retained_start)
@@ -9100,7 +9118,7 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             # event below instead of generating a new one whose
             # monotonic value could never match the retained bytes.
             retained_payload = control_retained_pending_payload(
-                record_path, args.event_id)
+                record_path, stored["run_id"], args.event_id)
         if pending is not None and pending["kind"] == "trial_start":
             raise StateError(
                 "the trial start is still pending; complete it by "
@@ -9132,7 +9150,8 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                     "a different operation is requested while a trial "
                     "append is pending; only the pending operation "
                     "itself may be retried")
-            payload = control_read_pending_payload(record_path, pending)
+            payload = control_read_pending_payload(
+                record_path, state["run_id"], pending)
             saved_event = cloud_json(payload)
             if (not isinstance(saved_event, dict)
                     or saved_event.get("event_id") != pending["operation_id"]
@@ -9180,7 +9199,7 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
                 control_close_terminal_reservation(record, state)
                 control_write_record(record_path, record)
                 control_delete_pending_payload(
-                    record_path, pending["operation_id"])
+                    record_path, state["run_id"], pending["operation_id"])
                 return
             elif state["journal"]["event_count"] == pending["from_event_count"]:
                 if saved_event.get("previous_event_digest") \
@@ -9403,7 +9422,8 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
             "expected_event_count": state["journal"]["event_count"] + 1,
             "expected_event_chain_digest": preview["event_chain_digest"],
             "payload_digest": control_write_pending_payload(
-                record_path, event["event_id"], necessity_bytes(event)),
+                record_path, state["run_id"], event["event_id"],
+                necessity_bytes(event)),
         }
         control_write_record(record_path, record)
         folded = trial_append(path, state, event, root=root)
@@ -9412,7 +9432,8 @@ def trial_operation(args: argparse.Namespace, *, root: Path | None = None) -> No
         entry["pending_operation"] = None
         control_close_terminal_reservation(record, folded)
         control_write_record(record_path, record)
-        control_delete_pending_payload(record_path, event["event_id"])
+        control_delete_pending_payload(
+            record_path, state["run_id"], event["event_id"])
 
 
 def trial_recover_reservation(args: argparse.Namespace, *, root: Path | None = None) -> None:
@@ -9991,6 +10012,14 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 raise StateError(
                     "the control record already holds another unclosed "
                     "trial; migration cannot displace it")
+            # Registering the trial puts it in force, so the
+            # cross-clone exclusion the ordinary start and the
+            # pending-start completion apply runs here as well,
+            # under the record lock and against the record as just
+            # read: an unfinished schema 8 execution in any
+            # registered clone stops the migration before anything
+            # is prepared or registered.
+            trial_require_no_active_execution_in_any_clone(record)
             if migration is None:
                 migration = {
                     "migration_id": migration_id, "stage": "prepared",
@@ -10016,6 +10045,12 @@ def execution_control_migrate(args: argparse.Namespace) -> None:
                 repository_id=args.repository_id, full_name=full_name,
                 basis="formal migration: " + args.basis,
                 origin_observed=binding is not None)
+            # The same cross-clone exclusion, judged against the
+            # record as just created: the creating clone is already
+            # mapped into it, so its own unfinished schema 8
+            # execution stops the migration before the record is
+            # written.
+            trial_require_no_active_execution_in_any_clone(record)
             migration = {
                 "migration_id": migration_id, "stage": "prepared",
                 "run_id": args.run_id,
