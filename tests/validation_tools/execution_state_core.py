@@ -7020,7 +7020,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
             payload_digest = STATE_MODULE.control_write_pending_payload(
-                record_path, "event-2", record_file.read_bytes())
+                record_path, "trial-run-1", "event-2", record_file.read_bytes())
             entry = record["executions"]["trial-run-1"]
             entry["event_count"] = 1
             entry["event_chain_digest"] = chain_one
@@ -7047,7 +7047,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             STATE_MODULE.trial_fold(preview, event)
             record_path, record = STATE_MODULE.control_read_record(self.repo)
             payload_digest = STATE_MODULE.control_write_pending_payload(
-                record_path, "event-3", STATE_MODULE.necessity_bytes(event))
+                record_path, "trial-run-1", "event-3", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-3", "kind": "delegated_worker_finished",
                 "from_event_count": 2, "expected_event_count": 3,
@@ -7084,7 +7084,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
             payload_digest = STATE_MODULE.control_write_pending_payload(
-                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+                record_path, "trial-run-1", "event-2", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
@@ -7133,7 +7133,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             STATE_MODULE.trial_fold(preview, event)
             record_path, record = STATE_MODULE.control_read_record(self.repo)
             payload_digest = STATE_MODULE.control_write_pending_payload(
-                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+                record_path, "trial-run-1", "event-2", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
@@ -7188,7 +7188,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             STATE_MODULE.trial_fold(preview, event)
             record_path, record = STATE_MODULE.control_read_record(self.repo)
             payload_digest = STATE_MODULE.control_write_pending_payload(
-                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+                record_path, "trial-run-1", "event-2", STATE_MODULE.necessity_bytes(event))
             entry = record["executions"]["trial-run-1"]
             entry["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
@@ -7243,7 +7243,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
         payload_path = STATE_MODULE.control_pending_payload_path(
-            record_path, "event-2")
+            record_path, "trial-run-1", "event-2")
         self.assertTrue(payload_path.is_file())
         entry = record["executions"]["trial-run-1"]
         self.assertIsNone(entry["pending_operation"])
@@ -7266,6 +7266,43 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(entry["event_count"], 2)
         self.assertIsNone(entry["pending_operation"])
         self.assertFalse(payload_path.exists())
+
+    def test_pending_payload_paths_are_scoped_per_trial(self):
+        # Pending payload files were named from the operation
+        # identity alone. Event identities repeat across trials, so
+        # a payload retained by one trial — for example the leftover
+        # of a completed trial whose deletion never ran — sat at the
+        # very path a later trial computed for its own same-named
+        # event, and the later trial stopped on the earlier trial's
+        # bytes. The payload location now takes the owning trial's
+        # run identity as a required scope: the same operation
+        # identity under two trials names two files, each trial
+        # reads back and deletes only its own payload, and one
+        # trial's retained payload never refuses the other's write.
+        fixture = self.start_cli_trial()
+        with chdir(self.repo):
+            record_path, _record = STATE_MODULE.control_read_record(self.repo)
+        first = STATE_MODULE.control_pending_payload_path(
+            record_path, "trial-run-1", "event-2")
+        second = STATE_MODULE.control_pending_payload_path(
+            record_path, "trial-run-2", "event-2")
+        self.assertNotEqual(first, second)
+        STATE_MODULE.control_write_pending_payload(
+            record_path, "trial-run-1", "event-2", b"first trial payload")
+        STATE_MODULE.control_write_pending_payload(
+            record_path, "trial-run-2", "event-2", b"second trial payload")
+        self.assertEqual(
+            STATE_MODULE.control_retained_pending_payload(
+                record_path, "trial-run-1", "event-2"),
+            b"first trial payload")
+        self.assertEqual(
+            STATE_MODULE.control_retained_pending_payload(
+                record_path, "trial-run-2", "event-2"),
+            b"second trial payload")
+        STATE_MODULE.control_delete_pending_payload(
+            record_path, "trial-run-1", "event-2")
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
 
     def test_trial_start_payload_retained_before_marker_is_reused(self):
         # A start interrupted after its payload file is fixed but
@@ -7308,7 +7345,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                 self.repo)
         self.assertNotIn("trial-run-1", control_record["executions"])
         payload_path = STATE_MODULE.control_pending_payload_path(
-            control_path, "trial-start:trial-run-1")
+            control_path, "trial-run-1", "trial-start:trial-run-1")
         self.assertTrue(payload_path.is_file())
         saved = json.loads(payload_path.read_bytes())
         self.assertFalse(Path(state_path).exists())
@@ -8180,7 +8217,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
             payload_digest = STATE_MODULE.control_write_pending_payload(
-                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+                record_path, "trial-run-1", "event-2", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
@@ -8233,7 +8270,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
             payload_digest = STATE_MODULE.control_write_pending_payload(
-                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+                record_path, "trial-run-1", "event-2", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
@@ -8281,7 +8318,7 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         with chdir(self.repo):
             record_path, record = STATE_MODULE.control_read_record(self.repo)
             payload_digest = STATE_MODULE.control_write_pending_payload(
-                record_path, "event-2", STATE_MODULE.necessity_bytes(event))
+                record_path, "trial-run-1", "event-2", STATE_MODULE.necessity_bytes(event))
             record["executions"]["trial-run-1"]["pending_operation"] = {
                 "operation_id": "event-2", "kind": "delegated_attempt_started",
                 "from_event_count": 1, "expected_event_count": 2,
@@ -8722,6 +8759,38 @@ class DelegatedWriteTrialTest(unittest.TestCase):
         self.assertEqual(record_after["current_trial"], "trial-run-active")
         self.assertNotIn("trial-run-1", record_after["executions"])
         self.assertEqual(record_after["migrations"], [])
+
+    def test_migration_refuses_schema8_execution_active_in_another_clone(self):
+        # The formal migration registers its target as a trial in
+        # force, but it never applied the cross-clone exclusion the
+        # ordinary start and the pending-start completion apply: a
+        # schema 8 execution still active in another registered
+        # clone was invisible to it, and the migration completed
+        # over that execution. The migration now runs the same
+        # shared check under the record lock, before anything is
+        # prepared or registered; the refusal leaves no migration
+        # behind, and the same migration completes once the other
+        # clone's execution is accepted.
+        fixture = self.build_two_trial_history()
+        clone = self.two_registered_clones()
+        state_path = self.base / "clone2-schema8.state"
+        self.fabricate_schema8_execution(clone, state_path)
+        refused = self.cli(*fixture["arguments"], check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("complete the current parent-direct execution",
+                      refused.stderr)
+        with chdir(self.repo):
+            _record_path, record = STATE_MODULE.control_read_record(self.repo)
+        self.assertEqual(record["migrations"], [])
+        self.assertNotIn("trial-run-1", record["executions"])
+        self.assertIsNone(record["current_trial"])
+        self.remove_fabricated_schema8_execution(clone, state_path)
+        self.fabricate_schema8_execution(clone, state_path,
+                                         state_value="accepted")
+        migrated = self.cli(*fixture["arguments"])
+        self.assertIn('"stage":"completed"', migrated.stdout)
+        entry = self.read_control_entry()
+        self.assertEqual(entry["event_count"], 1)
 
     def test_migration_stops_on_unclosed_legacy_reservation(self):
         # A legacy registry holding another unclosed reservation
