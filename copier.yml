@@ -98,6 +98,13 @@ _migrations:
       - "--destination"
       - "."
     when: "[[ _stage == 'after' ]]"
+  - version: v1.13.4
+    command:
+      - "python3"
+      - "[[ _copier_conf.src_path ]]/scripts/check-policy-before-update.py"
+      - "--destination"
+      - "."
+    when: "[[ _stage == 'before' ]]"
 project_name:
   type: str
   help: 人間向けのプロジェクト名を入力してください。
