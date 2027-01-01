@@ -684,6 +684,15 @@ def dispatch(args: Any, inputs: Any) -> int:
                                    purpose=args.purpose) as current:
             controller, state, _, _, _, purpose = current
             root = controller.repository_root()
+            if state.get("schema_version") == controller.STANDING_SCHEMA_VERSION:
+                # Preparation for a standing execution is admitted by
+                # the input module, but this dispatch route's claim,
+                # session and recording steps are built for plan and
+                # trial executions; a standing dispatch must not fall
+                # through into the plan path and fail on plan fields
+                # the standing state does not carry.
+                raise ExecutionError(
+                    "standing delegated-write native dispatch is not admitted by this route")
             trial = state.get("schema_version") == controller.TRIAL_SCHEMA_VERSION
             candidate_worktree = getattr(args, "trial_candidate_worktree", None)
             if trial:
@@ -1024,7 +1033,7 @@ def collect(args: Any, inputs: Any) -> int:
             controller.validate_review_receipt(evidence, state["plan_digest"], prospective_state=state)
             name = "receipt.json"
             command.extend(["review", record["state_path"], "--run-id", record["run_id"],
-                            "--event-id", args.event_id, "--implementation-mode", "parent_direct",
+                            "--event-id", args.event_id, "--implementation-mode", state["implementation_mode"],
                             "--lifecycle-state", record["lifecycle_state"], "--reviewer-registry", state["reviewer_registry_path"],
                             "--review-receipt", str(directory / name), "--review-resource-manifest", str(manifest),
                             "--invariant-digest", state["primary_invariant_digest"]])

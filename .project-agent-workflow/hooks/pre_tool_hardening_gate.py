@@ -221,8 +221,39 @@ def _file_edit_guard_module(cwd: Path):
     policy = json.loads(policy_raw) if policy_raw is not None else {}
     if not isinstance(policy, dict):
         raise GuardUnavailable("published file-edit startup policy is not an object")
-    if policy.get("policy_version") in {"necessity-1", "necessity-2"} and "controller_adoption_commit" not in policy:
-        raise GuardUnavailable("published prospective startup policy omits controller adoption")
+    if "controller_adoption_commit" not in policy:
+        # Whether this policy is an admitted prospective policy at all
+        # is the published controller's common judgment, not a list of
+        # generation names kept here: ask the shape check the published
+        # core carries, with the adoption slot filled by its unset
+        # value, so a policy of any admitted generation that omits the
+        # adoption is refused the same way. A policy the shape check
+        # does not admit is not a prospective startup policy, and the
+        # handling below (no pin, no startup gate) stays unchanged.
+        core_relative = next((candidate for candidate in (
+            ".project-agent-workflow/scripts/execution-state-core.py",
+            "scripts/execution-state-core.py",
+            ".project-agent-workflow/scripts/plan-execution-state.py",
+            "scripts/plan-execution-state.py",
+        ) if object_bytes(source, candidate, optional=True) is not None), None)
+        admitted = False
+        if core_relative is not None:
+            core = module_from(source, core_relative,
+                               "file_edit_startup_policy_" + str(abs(hash(root))))
+            shape = getattr(core, "necessity_policy_shape", None)
+            if shape is not None:
+                try:
+                    shape({**policy, "controller_adoption_commit": None})
+                    admitted = True
+                except Exception:
+                    admitted = False
+            else:
+                # A published controller that predates the common
+                # judgment keeps the previous generation list as its
+                # own fallback; nothing newer can be judged by it.
+                admitted = policy.get("policy_version") in {"necessity-1", "necessity-2"}
+        if admitted:
+            raise GuardUnavailable("published prospective startup policy omits controller adoption")
     pin = policy.get("controller_adoption_commit")
     if pin is None:
         return guard_module(cwd)

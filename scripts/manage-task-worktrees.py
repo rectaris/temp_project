@@ -2130,6 +2130,77 @@ _PRE_TRIAL_CORE_BLOBS = frozenset({
 })
 
 
+_POLICY_CORE_MODULE: Any = None
+_POLICY_CORE_LOADED = False
+
+
+def _policy_core_module():
+    """Load the execution-state core beside this command, once.
+
+    Only its pure policy-shape judgment is used here: the publication
+    paths that call it deliberately do not execute the adopted
+    controller's operational paths, and the shape check is the common
+    judgment every policy reader shares. A core that predates that
+    judgment yields None, and the callers fall back to the policy's own
+    declared generation string.
+    """
+    global _POLICY_CORE_MODULE, _POLICY_CORE_LOADED
+    if _POLICY_CORE_LOADED:
+        return _POLICY_CORE_MODULE
+    _POLICY_CORE_LOADED = True
+    path = Path(__file__).resolve().with_name("execution-state-core.py")
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_task_publication_policy_core", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        return None
+    _POLICY_CORE_MODULE = module
+    return module
+
+
+def _policy_generation(policy: dict) -> str | None:
+    """The admitted generation of one published policy value.
+
+    The generation is whatever the core's common shape judgment
+    returns; the adoption slot is filled with its unset value when the
+    policy omits it, so an unadopted policy is still judged by its
+    generation. A policy the shape judgment does not admit, or a core
+    that predates the judgment, falls back to the declared version
+    string, and the operational controller path remains the decider.
+    """
+    module = _policy_core_module()
+    shape = getattr(module, "necessity_policy_shape", None) if module is not None else None
+    if shape is not None:
+        candidate = policy
+        if "controller_adoption_commit" not in candidate:
+            candidate = {**candidate, "controller_adoption_commit": None}
+        try:
+            return shape(candidate)[1]
+        except Exception:
+            # These publication paths read the policy plainly, before
+            # any controller is loaded, and a value the shape judgment
+            # cannot admit (a minimal legacy value included) is judged
+            # by its declared generation here; the operational
+            # controller path, which re-reads the policy in full,
+            # remains the decider for anything this plain reading
+            # lets through.
+            pass
+    value = policy.get("policy_version")
+    return value if isinstance(value, str) else None
+
+
+def _first_policy_generation() -> str:
+    module = _policy_core_module()
+    value = getattr(module, "NECESSITY_POLICY_VERSION", None) if module is not None else None
+    return value if isinstance(value, str) else "necessity-1"
+
+
 def _pre_trial_legacy_publication(target: Path, policy: dict,
                                   core_row: bytes) -> bool:
     """Whether this direct-task publication plainly belongs to a
@@ -2149,7 +2220,7 @@ def _pre_trial_legacy_publication(target: Path, policy: dict,
     publication no trial can bind. Anything that cannot be read
     plainly keeps the existing authenticated path.
     """
-    if policy.get("policy_version") != "necessity-1":
+    if _policy_generation(policy) != _first_policy_generation():
         return False
     fields = core_row.split(b"\t", 1)[0].split(b" ")
     if len(fields) != 3 or fields[1] != b"blob":
@@ -2241,7 +2312,7 @@ def canonical_serial_publication(
     if not isinstance(policy, dict):
         raise WorktreeError("published execution policy is not an object")
     if "controller_adoption_commit" not in policy:
-        if policy.get("policy_version") == "necessity-1":
+        if _policy_generation(policy) == _first_policy_generation():
             raise WorktreeError("published prospective policy omits controller adoption")
         yield
         return
@@ -2370,10 +2441,30 @@ def canonical_serial_publication(
                                 raise WorktreeError(
                                     "the control record's accepted trial "
                                     "is missing from its reservations")
+                    # The shared control record holds standing
+                    # (schema 10) executions beside trials: a bound
+                    # entry whose execution record is a standing one
+                    # is read by the standing reader, never by the
+                    # trial reader. The reservation and accepted-commit
+                    # handling around the read is already shared,
+                    # because both forms register in the same record.
+                    standing_runs: set[str] = set()
+                    if hasattr(controller, "control_read_record") and hasattr(
+                            controller, "STANDING_SCHEMA_VERSION"):
+                        _record_path, control_record = controller.control_read_record(target)
+                        standing_runs = {
+                            run_id for run_id, execution in control_record["executions"].items()
+                            if execution.get("schema_version") == controller.STANDING_SCHEMA_VERSION}
                     for entry in binding_entries:
                         state_file = Path(entry["state_path"])
                         stored_state = controller.cloud_json(
                             controller.necessity_private_read(state_file))
+                        if entry["run_id"] in standing_runs:
+                            trial_state, _evidence = controller.standing_read_state(
+                                state_file, stored_state, root=target)
+                            if trial_state["current_work"]["accepted_commit"] == accepted_commit:
+                                accepted.append(trial_state)
+                            continue
                         if "root" in inspect.signature(
                                 controller.trial_read_state).parameters:
                             # The redesigned controller confirms the
@@ -2416,7 +2507,7 @@ def canonical_serial_publication(
                     controller.necessity_operation(
                         SimpleNamespace(command="check", state=str(state_path),
                             run_id=state["run_id"], operation="completion", plan=None,
-                            implementation_mode="parent_direct"),
+                            implementation_mode=state["implementation_mode"]),
                         state,
                     )
                     committed = controller.git_output(

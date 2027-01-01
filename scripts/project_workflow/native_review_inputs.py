@@ -292,6 +292,16 @@ def current_inputs(*, state_path: str, run_id: str, lifecycle_state: str | None,
                                        lifecycle_state, purpose) as inputs:
                 yield inputs
             return
+        if isinstance(peek, dict) and peek.get("schema_version") == controller.STANDING_SCHEMA_VERSION:
+            # A schema 10 standing delegated write is not a prospective
+            # serial native execution either: it has no plan, lifecycle
+            # or reservation. Its read-only gates live in the standing
+            # branch, mirroring the trial branch against the standing
+            # state's own reader and acceptance binding.
+            with _standing_current_inputs(controller, root, path, run_id,
+                                          lifecycle_state, purpose) as inputs:
+                yield inputs
+            return
         refuse_git_effects(controller, root)
         policy = controller.necessity_policy("docs/agent/delegation-policy.json",
                                             controller.current_head(root), adopted=True)
@@ -311,9 +321,9 @@ def current_inputs(*, state_path: str, run_id: str, lifecycle_state: str | None,
                 raise PreparationError("retained history is not the current review owner")
             if state["execution_policy"]["value"] != policy["value"]:
                 # The bound policy may predate the current one by exactly
-                # the admitted necessity-2 step (schema 8 history split);
-                # anything else is a policy change the review must not
-                # silently absorb.
+                # one admitted step (the common historical-policy
+                # judgment in the controller); anything else is a policy
+                # change the review must not silently absorb.
                 try:
                     controller.published_policy(state["execution_policy"], policy)
                 except controller.StateError as exc:
@@ -347,7 +357,7 @@ def current_inputs(*, state_path: str, run_id: str, lifecycle_state: str | None,
                 reservation, preflight = work["open_review"], work["preflight"]
                 if not reservation or reservation["target_digest"] != target:
                     raise PreparationError("current review reservation is missing or stale")
-                identity = controller.canonical_digest({"implementation_mode": "parent_direct",
+                identity = controller.canonical_digest({"implementation_mode": state["implementation_mode"],
                     "source_head": state["source_head"], "admitted_diff_digest": target})
                 if not preflight or preflight["target_digest"] != target or (
                         preflight["evidence"]["review_identity_digest"] != identity or
@@ -457,6 +467,80 @@ def trial_diagnosis_link(state: dict[str, Any]) -> tuple[str, str]:
     else:
         basis = ""
     return failed, basis
+
+
+@contextmanager
+def _standing_current_inputs(controller: ModuleType, root: Path, path: Path, run_id: str,
+                             lifecycle_state: str | None, purpose: str | None):
+    """Share the standing execution's read-only gates; never admit.
+
+    A standing delegated write carries no plan, lifecycle file, review
+    reservation or preflight: its current-work gates are the received,
+    still unreviewed candidate and the absence of a closure or a
+    latched diagnosis hold, exactly as for a trial. The state is folded
+    from its retained journal by the standing reader, which also
+    confirms the state's position in the shared control record, under
+    the same locks the standing operations use.
+    """
+    if lifecycle_state is not None:
+        raise PreparationError("standing delegated-write review has no parent lifecycle state")
+    if purpose not in (None, "review", "diagnosis"):
+        raise PreparationError("standing delegated-write native purpose is review or diagnosis only")
+    kind = purpose or "review"
+    refuse_git_effects(controller, root)
+    policy = controller.necessity_policy("docs/agent/delegation-policy.json",
+                                        controller.current_head(root), adopted=True)
+    controller.necessity_verify_control(policy)
+    with controller.necessity_read_lock(controller.trial_registry_path(root)) as registry_lock, \
+            controller.necessity_read_lock(path) as state_lock:
+        fcntl.flock(registry_lock.fileno(), fcntl.LOCK_SH)
+        fcntl.flock(state_lock.fileno(), fcntl.LOCK_SH)
+        stored = controller.cloud_json(controller.necessity_private_read(path))
+        if (not isinstance(stored, dict)
+                or stored.get("schema_version") != controller.STANDING_SCHEMA_VERSION
+                or stored.get("run_id") != run_id):
+            raise PreparationError("preparation requires the named standing delegated-write execution")
+        state, _evidence = controller.standing_read_state(path, stored, root=root)
+        if state["execution_policy"]["repository_digest"] != controller.necessity_common_identity(root):
+            raise PreparationError("standing state belongs to a different repository")
+        if state["execution_policy"]["value"] != policy["value"]:
+            # The bound policy may predate the current one only by the
+            # admitted step the controller's published-policy relation
+            # proves (the common historical-policy judgment).
+            try:
+                controller.published_policy(state["execution_policy"], policy)
+            except controller.StateError as exc:
+                raise PreparationError(
+                    "current standing policy does not match operational adoption") from exc
+        work = state["current_work"]
+        if kind == "diagnosis":
+            if (state["state"] != "active" or work["candidate"] is None
+                    or work["open_attempt"] is not None or work["closed"] is not None
+                    or not work["diagnosis_hold"] or work["diagnosis_outcome"] is not None):
+                raise PreparationError("standing phase cannot prepare a diagnosis review")
+        elif (state["state"] != "active" or work["candidate"] is None or work["review"] is not None
+                or work["open_attempt"] is not None or work["closed"] is not None
+                or work["diagnosis_hold"] or work["diagnosis_outcome"] is not None):
+            raise PreparationError("standing phase cannot prepare a new review")
+        target = work["candidate"]["diff_digest"]
+        scope = list(work["candidate"]["paths"])
+        refuse_git_effects(controller, root, scope)
+        yield controller, state, target, [], scope, kind
+
+
+def standing_diagnosis_link(controller: ModuleType, state: dict[str, Any]) -> tuple[str, str]:
+    """The diagnosis binding a standing diagnosis dispatch fixes.
+
+    The first value identifies the recorded validation handoff whose
+    content failure latched the diagnosis hold. The second is the
+    basis receipt, derived by the controller's one definition
+    (standing_diagnosis_basis_digest) so preparation, dispatch and
+    recording all bind the same value.
+    """
+    work = state["current_work"]
+    handoff = work["validation_handoff"]
+    failed = handoff["event_digest"] if handoff is not None else ""
+    return failed, controller.standing_diagnosis_basis_digest(work)
 
 
 def report_references(controller: ModuleType, state: dict[str, Any], target: str,
@@ -1230,6 +1314,103 @@ def _prepare_trial(controller: ModuleType, state: dict[str, Any], target: str,
     return result
 
 
+def _prepare_standing(controller: ModuleType, state: dict[str, Any], target: str,
+                      scope: Sequence[str], *, run_id: str,
+                      reviewer_session_digest: str | None, candidate_worktree: str | None,
+                      before_evidence: Sequence[str], after_evidence: Sequence[str],
+                      authoring_input: str | None, output_format: str,
+                      previous_inputs: str | None, diff_locations: bool,
+                      review_locations: bool, read_guidance: bool,
+                      diagnosis_observations: str | None,
+                      purpose: str = "review") -> str:
+    """Return the standing review instructions plus its packet.
+
+    The standing packet is the exact packet the standing review
+    receipt binds: the run identity, the current candidate's attempt
+    and diff digest, and the digest of the reviewer session the parent
+    created before dispatch. It carries the start right in place of
+    the trial's one-shot approval identity in the prologue only; the
+    packet fields are the controller's standing packet keys. The
+    candidate diff is re-read from the named worktree and must equal
+    the received candidate exactly, as for a trial.
+    """
+    if (before_evidence or after_evidence or authoring_input is not None
+            or previous_inputs is not None or diff_locations or review_locations
+            or read_guidance or diagnosis_observations is not None
+            or output_format != "text"):
+        raise PreparationError("standing review preparation supports only the plain review request")
+    if (not isinstance(reviewer_session_digest, str)
+            or re.fullmatch(r"sha256:[0-9a-f]{64}", reviewer_session_digest) is None):
+        raise PreparationError("standing review requires the pre-created reviewer session digest")
+    if not isinstance(candidate_worktree, str) or not candidate_worktree:
+        raise PreparationError("standing review requires the candidate worktree the parent staged")
+    root = controller.repository_root()
+    standing = state["standing"]
+    raw = controller.git_output(root, "show", f"{state['source_head']}:{standing['acceptance_path']}")
+    if controller.digest(raw) != standing["acceptance_record_digest"]:
+        raise PreparationError("standing acceptance record differs from its bound bytes")
+    try:
+        record = controller.validate_standing_acceptance(controller.cloud_json(raw))
+    except controller.StateError as exc:
+        raise PreparationError("standing acceptance record is not admitted") from exc
+    worktree = Path(candidate_worktree).absolute()
+    refuse_git_effects(controller, worktree, scope)
+    runtime = shared_module(scripts_directory(), "process_runtime.py",
+                            "project_workflow_standing_diff_runtime")
+    environment = controller.sanitized_git_environment()
+    environment.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+                       GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    try:
+        head = runtime.capture(["git", "-C", str(worktree), "rev-parse", "HEAD"],
+                               cwd=root, env=environment, limit=4096,
+                               description="standing candidate worktree head")
+        diff = runtime.capture(
+            ["git", "-C", str(worktree), "diff", "--binary", "--full-index",
+             state["source_head"], "--", *scope],
+            cwd=root, env=environment, limit=MAX_DIFF_BYTES,
+            description="exact standing candidate diff")
+    except (runtime.CommandError, OSError) as exc:
+        raise PreparationError(
+            "standing candidate diff could not be read from the named worktree") from exc
+    if head.returncode or head.stdout.strip() != state["source_head"].encode("utf-8"):
+        raise PreparationError("standing candidate worktree is not at the standing source head")
+    if diff.returncode or len(diff.stdout) > MAX_DIFF_BYTES or controller.digest(diff.stdout) != target:
+        raise PreparationError("standing candidate diff differs from the received candidate")
+    candidate = state["current_work"]["candidate"]
+    packet = {"run_id": state["run_id"],
+              "attempt_id": candidate["attempt_id"], "candidate_diff_digest": target,
+              "reviewer_session_digest": reviewer_session_digest}
+    if purpose == "diagnosis":
+        failed_handoff, basis = standing_diagnosis_link(controller, state)
+        packet.update({"purpose": "diagnosis",
+                       "failed_handoff_digest": failed_handoff,
+                       "basis_receipt_digest": basis})
+    lines = ["Read-only preparation; formatting is not a review, receipt, execution permission or acceptance.",
+             "Independently review the exact standing delegated-write candidate described below.",
+             "Read the committed acceptance record and the complete exact candidate diff directly; do not replace them with this prologue.",
+             f"Run: {run_id}; start right: {standing['start_right_id']}; attempt: {candidate['attempt_id']}",
+             f"Source: {state['source_head']}; acceptance record: {standing['acceptance_path']}",
+             f"Candidate worktree: {worktree}; candidate diff: {target}",
+             f"Specification: {record['specification']}",
+             f"Acceptance condition: {record['acceptance']}"]
+    if purpose == "diagnosis":
+        lines.extend((
+            "Purpose: independent diagnosis of the retained validation failure, not product acceptance.",
+            f"Failed validation handoff event: {failed_handoff}",
+            "Failure classification: content",
+            "Explain the cause, counterexamples and uncertainty. The parent alone records the diagnosis through the existing controller."))
+    lines.append("Write scope:")
+    lines.extend("- " + relative for relative in scope)
+    lines.extend(("Missing originals, semantic sufficiency and provider/runtime provenance are never inferred.",
+                  controller.REVIEW_VERDICT_INSTRUCTIONS.rstrip(),
+                  "", "ReviewPacket: " + controller.canonical_digest(packet),
+                  json.dumps(packet, sort_keys=True, separators=(",", ":"))))
+    result = "\n".join(lines) + "\n"
+    if len(result.encode("utf-8")) > MAX_REQUEST_BYTES:
+        raise PreparationError("prepared standing request exceeds its output resource bound")
+    return result
+
+
 def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
             before_evidence: Sequence[str] = (), after_evidence: Sequence[str] = (),
             authoring_input: str | None = None, purpose: str | None = None,
@@ -1261,6 +1442,16 @@ def prepare(*, state_path: str, run_id: str, lifecycle_state: str | None,
         controller, state, target, specs, scope, kind = inputs
         if state.get("schema_version") == controller.TRIAL_SCHEMA_VERSION:
             return _prepare_trial(
+                controller, state, target, scope, run_id=run_id,
+                reviewer_session_digest=reviewer_session_digest,
+                candidate_worktree=candidate_worktree,
+                before_evidence=before_evidence, after_evidence=after_evidence,
+                authoring_input=authoring_input, output_format=output_format,
+                previous_inputs=previous_inputs, diff_locations=diff_locations,
+                review_locations=review_locations, read_guidance=read_guidance,
+                diagnosis_observations=diagnosis_observations, purpose=kind)
+        if state.get("schema_version") == controller.STANDING_SCHEMA_VERSION:
+            return _prepare_standing(
                 controller, state, target, scope, run_id=run_id,
                 reviewer_session_digest=reviewer_session_digest,
                 candidate_worktree=candidate_worktree,

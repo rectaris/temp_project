@@ -833,14 +833,25 @@ def _accept_policy(s, repository, raw):
     policy = s.intake.object_value(raw.get("execution_policy"), "parent execution policy")
     value = s.intake.object_value(policy.get("value"), "adopted execution policy")
     # The repair route serves schema 8 parent-direct executions only.
-    # Their bound policy may be necessity-1 or necessity-2 (the latter
-    # after the delegated-write vessel adoption); the trial permission a
-    # necessity-2 policy carries never enters repair authority, because
-    # the state itself must still be the parent-direct form.
-    if (type(raw.get("schema_version")) is not int or raw["schema_version"] != 8
-            or raw.get("implementation_mode") != "parent_direct"
-            or value.get("execution_mode") != "parent_direct"
-            or value.get("policy_version") not in {"necessity-1", "necessity-2"}):
+    # Which policy generations admit that form is the controller's
+    # common judgment, not a list kept here: the bound policy must pass
+    # the shared shape check, its permissions must admit a
+    # parent-direct start, and the state's own recorded implementation
+    # mode must be the execution form that policy carries. The trial
+    # permission a necessity-2 policy carries never enters repair
+    # authority, because the permissions check admits the state only
+    # through its parent-direct form.
+    api = _load(s.scripts / "execution-state-core.py", "policy_acceptance")
+    try:
+        _value, _generation = api.necessity_policy_shape(value)
+        permissions = api.necessity_policy_permissions(value)
+    except api.StateError as exc:
+        raise RepairError(
+            "only the existing adopted canonical parent-direct execution is supported") from exc
+    if (type(raw.get("schema_version")) is not int
+            or raw["schema_version"] != api.NECESSITY_SCHEMA_VERSION
+            or not permissions["parent_direct_start"]
+            or raw.get("implementation_mode") != value.get("execution_mode")):
         raise RepairError("only the existing adopted canonical parent-direct execution is supported")
     s.intake.fingerprint(policy.get("digest"), "adopted policy digest")
     if policy["path"] != "docs/agent/delegation-policy.json":

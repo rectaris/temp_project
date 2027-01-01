@@ -1485,6 +1485,82 @@ for line in sys.stdin:
             copied, check=False)
         self.assertNotEqual(0, refused.returncode)
 
+    def standing_fixture(self):
+        """One schema 10 standing execution with a received candidate."""
+        standing = self.execution.StandingDelegatedWriteTest(methodName="run")
+        standing.setUp()
+        self.addCleanup(self.run_trial_cleanups, standing)
+        _policy_commit, head, relative = standing.prepare_standing()
+        prefix = standing.repo / "scripts"
+        for name in ("native_review_inputs.py", "native_review_execution.py",
+                     "process_runtime.py", "parent_authority.py"):
+            destination = prefix / "project_workflow" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "scripts/project_workflow" / name, destination)
+        self.install_runner_standin(prefix / "run-sandboxed-plan-worker.py")
+        state_path = str(standing.base / "standing.state")
+        standing.standing_init("standing.state", "standing-run-1", relative, head)
+        worktree = standing.base / "candidate-worktree"
+        self.command(["git", "worktree", "add", str(worktree), head], standing.repo)
+        product = worktree / "product/example.py"
+        product.parent.mkdir(parents=True)
+        product.write_text("VALUE = 2\n")
+        self.command(["git", "add", "product/example.py"], worktree)
+        diff = subprocess.run(
+            ["git", "diff", "--binary", "--full-index", head, "--", "product/example.py"],
+            cwd=worktree, check=True, capture_output=True).stdout
+        candidate_digest = self.execution.digest(diff)
+        serial = 0
+
+        def record_event(kind, evidence):
+            nonlocal serial
+            serial += 1
+            return standing.cli("standing-record", state_path, "--run-id", "standing-run-1",
+                                "--event-id", f"event-{serial}", "--event-type", kind,
+                                "--evidence-file",
+                                standing.evidence_file(f"standing-evidence-{serial}", evidence))
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+        record_event("delegated_attempt_started", {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1",
+                      "completion_digest": self.execution.digest("completion")})
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1", "paths": ["product/example.py"],
+                      "diff_digest": candidate_digest,
+                      "result_state_digest": self.execution.digest("result")})
+        return standing, state_path, worktree, candidate_digest
+
+    def test_standing_prepare_packet_binds_the_standing_candidate(self):
+        standing, state_path, worktree, candidate_digest = self.standing_fixture()
+        session_digest = self.execution.digest("standing-prepare-offline-session")
+        result = self.command(
+            [sys.executable, "-I", "-B", self.test_entry, "prepare-native-review",
+             "--plan-execution-state", state_path, "--orchestration-run-id", "standing-run-1",
+             "--reviewer-session-digest", session_digest,
+             "--candidate-worktree", str(worktree)],
+            standing.repo, check=False)
+        self.assertEqual(0, result.returncode, result.stderr)
+        prompt = result.stdout
+        start_right = self.execution.STATE_MODULE.standing_start_right_id(
+            "issue-999-fixture", self.execution.digest("task-revision-issue-999-fixture"))
+        self.assertIn(f"start right: {start_right}", prompt)
+        packet = json.loads(prompt.splitlines()[-1])
+        self.assertEqual(packet, {"run_id": "standing-run-1",
+                                  "attempt_id": "attempt-1",
+                                  "candidate_diff_digest": candidate_digest,
+                                  "reviewer_session_digest": session_digest})
+        # The packet is exactly the packet the controller's standing
+        # review receipt validates against the folded state.
+        state = json.loads(Path(state_path).read_text())
+        receipt = {"schema_version": 1, **packet,
+                   "packet_digest": self.execution.canonical_digest(packet),
+                   "inheritance_evidence_digest": self.execution.digest("inheritance"),
+                   "inherited_turns": 0}
+        validated = self.execution.STATE_MODULE.validate_standing_review_receipt(receipt, state)
+        self.assertEqual(validated["candidate_diff_digest"], candidate_digest)
+
     def test_trial_dispatch_and_collect_admit_parent_review(self):
         trial, state_path, worktree, candidate_digest = self.trial_fixture()
         inventory = load_module(ROOT / "scripts/project_workflow/copier_inventory.py",

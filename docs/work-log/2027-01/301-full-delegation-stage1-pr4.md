@@ -1,0 +1,79 @@
+# 定義の組み替え 段階1 PR-4: 方針を読む他の場所を共通の判定へ寄せる
+
+- Issue: [#301](https://github.com/rectaris/temp_project/issues/301)
+- 完了日: 2027-01-01
+- 記録の種別: 通常
+
+## 決めたこと
+
+- PR-4 は2つに分けず、1つの PR で行う。
+  理由は、触るファイルは大きいものの、方針の値を直接書き込んでいる場所は限られており、実際の差分が小さく収まったためである。
+  分ける基準として見たのは差分の大きさであり、ファイルの行数ではない。
+- `scripts/project_workflow/worktree_guard.py` には変更を加えない。
+  このファイルは固定対象に入っておらず、開発側と配布側の一致が検査される。
+  恒常の実行（schema 10）の記録を読む必要は、呼び出し側である `scripts/manage-task-worktrees.py` で扱えたため、委任管理だけの判定をこのファイルへ足す必要は無かった。
+  固定対象を増やす変更も行わない。
+- native review の実行（`native_review_execution.py`）への schema 10 の実行の振り分け（申し込み、セッション、記録）は、この PR には含めない。
+  この PR で行うのは、入力の準備（`native_review_inputs.py`）に schema 10 の分岐を足すことと、実行側が記録へ結び付いた実行の形を使うことである。
+  恒常の実行の振り分けは、段階5（最初の恒常の委任の実行）の準備で扱う。
+  恒常の実行の状態がこの振り分けへ来た場合は、番号つき計画の経路へ落ちて計画の項目で失敗するのではなく、専用のエラーメッセージで止まる形にした。
+- 作業ツリーの管理にある、引き継ぎ先の計画の本文に `implementation_mode: parent_direct` の行を求める確認は、そのまま残す。
+  これは方針の判定ではなく、schema 8 の計画の本文の形そのものの確認であるためである（実行管理の中心も、番号つき計画の開始ではこの形だけを受け付ける）。
+
+## 変更の概要
+
+- PR レビューの修復（`scripts/project_workflow/pr_review_repair.py`）
+  - 受け付けの判定 `_accept_policy` が、世代の名前と `parent_direct` を直接書き込んで比べる形をやめた。
+  - 代わりに、実行管理の中心の共通の判定（方針の形の確認 `necessity_policy_shape` と、許可の判定 `necessity_policy_permissions`）へ問い合わせ、親が直接行う形の開始を許可する方針だけを通す。
+  - 記録の schema の番号も、中心の定数と比べる形にした。
+  - 対象が schema 8 の過去の記録だけであることは変えていない。
+- native review の入力（`scripts/project_workflow/native_review_inputs.py`）
+  - schema 10 の記録が来た場合の分岐を足した。
+    専用の読み取り `standing_read_state` で、管理記録の中の位置との一致の確認を含めて読み直し、元の実行に結び付いた方針と現在の方針の違いは共通の照合 `published_policy` で確かめる。
+  - レビューの条件は、対象の実行記録と候補から取る。
+    候補の差分の digest と書き込み範囲を対象とし、レビューの同一性を表す値は実行記録の `implementation_mode` から取る形にした（schema 8 側も、直接書き込まれた `parent_direct` をやめた）。
+  - 準備 `_prepare_standing` を足した。
+    パケットは、恒常のレビューの受け取りが結び付ける項目（実行の識別、候補の試行の識別、候補の差分の digest、レビュー担当のセッションの digest）で作り、診断の場合は診断の結び付きを共通の定義 `standing_diagnosis_basis_digest` から取る。
+  - テストを1件足した（tests/validation_tools/native_review_inputs.py の `test_standing_prepare_packet_binds_the_standing_candidate`）。
+    あわせて、シャード割り当て表（tests/validation-tools-assignment.json）へ登録した。
+- native review の実行（`scripts/project_workflow/native_review_execution.py`）
+  - 記録のときに実行管理の中心へ渡す `--implementation-mode` の値を、直接書き込まれた `parent_direct` から、対象の実行記録の `implementation_mode` へ変えた。
+- フック（`.project-agent-workflow/hooks/pre_tool_hardening_gate.py`。`.codex/hooks/pre_tool_hardening_gate.py` はこのファイルへの橋渡しであり、変更は不要だった）
+  - 採用コミットが方針ファイルに書かれていない場合の判定から、世代の名前の列挙をやめた。
+  - 代わりに、公開された実行管理の中心が持つ共通の形の確認へ、採用の欄を未設定の値で埋めた方針を渡して問い合わせる。
+    どの世代でも、認められた形の方針が採用を欠く場合は従来どおり拒否する。
+  - 採用コミットが無い場合の扱いそのものは変えていない。
+    共通の判定を持たない古い中心については、従来の世代の列挙をその中心自身の予備として残した。
+- 作業ツリーの管理（`scripts/manage-task-worktrees.py`）
+  - 世代の直接の判定を、共通の判定へ問い合わせる補助（`_policy_generation`）へ寄せた。
+    試行より前の形の公開の判定と、採用を欠く方針の判定が使う。
+    この2か所は中心を読み込む前に置かれているため、形の確認が通らない値（古い最小の値を含む）は、宣言された世代の文字列で判定し、最終的な判断は中心の経路へ残す。
+  - 公開の判定で、結び付いた実行が恒常の実行（schema 10）の場合は、専用の読み取り `standing_read_state` で読む分岐を足した。
+    予約と受け入れコミットの確認は、試行と恒常で同じ管理記録を使うため、既存の扱いをそのまま使う。
+  - 完了の確認で実行管理の中心へ渡す `implementation_mode` を、対象の実行記録の値へ変えた。
+
+## 確認の結果
+
+- 対象を絞った確認を行い、全体の確認は PR の CI に任せた。
+  - 新しいテスト1件（schema 10 の準備のパケット）が合格した。
+  - 近くの既存テストが合格した。
+    試行の準備のパケットのテスト2件、試行の振り分けと回収のテスト1件、作業ツリーの公開のテスト4件、フックのファイル編集のテスト3件。
+  - 対象ファイル5件の Python の lint（scripts/lint-python.py を、この複製の .venv で実行）が合格した。
+    フックのファイルは lint の対象範囲の外であるため、文法の確認（py_compile）で確かめた。
+  - シャードの照合（tests/validation-tools-shard.py の --check-only）が合格した。
+  - scripts/check-copier-template.py が合格した。
+  - git diff --check が合格した。
+- `PrReviewIntakeTest.test_formal_candidate_verification_requires_canonical_acceptance_and_fresh_head` は不合格だった。
+  変更前の状態でも同じ形で不合格になることを確かめた。
+  原因は、この複製のファイルの所有者と権限の状態を、修復の道具が安全でないと判定することであり、この変更とは関係しない既存の失敗である。
+  全体の確認は PR の CI に任せる。
+
+## この変更に含めないこと
+
+- 配布側（template/）のファイルには触っていない。
+  固定対象の10ファイルは配布側を変更していない。
+- `scripts/project_workflow/worktree_guard.py` には触っていない（上の「決めたこと」を参照）。
+- 方針ファイル（docs/agent/delegation-policy.json）の値は変えていない。
+- 完了記録の索引（docs/work-log/index.md）は触らない。
+  索引は生成して別途まとめて更新する決まりであるため。
+- native review の実行への schema 10 の振り分けは含めない（上の「決めたこと」を参照）。
