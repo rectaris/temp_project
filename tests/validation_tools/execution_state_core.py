@@ -9747,5 +9747,119 @@ class StandingDelegatedWriteTest(unittest.TestCase):
         self.assertTrue(control["reservations"][second_right]["closed"])
 
 
+class HistoryReplayTest(unittest.TestCase):
+    """Stage 1 PR-3: the schema 8 and schema 9 histories still replay
+    under their original conditions after the PR-1 and PR-2 changes.
+    Schema 8 replays through the common reader
+    (read_state_with_digest); schema 9 replays through its dedicated
+    reader (trial_read_state), which the common reader does not
+    dispatch to. Schema 10, added in PR-2, follows the same shape as
+    schema 9: its callers check the schema number and call the
+    dedicated reader (standing_read_state), so the common reader
+    refuses it as well. That shared shape is the recorded reason for
+    keeping the current dispatch as the intended form.
+
+    The closed trial below mirrors the shape of the trial for Issue
+    #225 (candidate received, then closed by scheme redesign) using
+    fixture material: the #225 execution state and journal themselves
+    are not in this repository, only its acceptance record is."""
+
+    def borrow(self, case):
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        return case
+
+    def test_schema8_history_replays_through_common_reader(self):
+        case = self.borrow(NecessityExecutionTest())
+        self.addCleanup(case.tearDown)
+        case.setup_policy()
+        case.initialize()
+        (case.repo / "allowed.txt").write_text("history replay product change\n")
+        case.assess()
+        stored = json.loads(case.state.read_text())
+        self.assertEqual(stored["schema_version"],
+                         STATE_MODULE.NECESSITY_SCHEMA_VERSION)
+        self.assertEqual(stored["journal"]["event_count"], 1)
+        with chdir(case.repo):
+            replayed, _evidence = STATE_MODULE.read_state_with_digest(case.state)
+        self.assertEqual(replayed, stored)
+        # A journal that no longer matches the stored state is refused,
+        # not silently accepted.
+        journal = case.state.with_name(case.state.name + ".events.jsonl")
+        with journal.open("ab") as handle:
+            handle.write(b"garbage\n")
+        with chdir(case.repo):
+            with self.assertRaises(STATE_MODULE.StateError):
+                STATE_MODULE.read_state_with_digest(case.state)
+
+    def test_schema9_closed_trial_history_replays(self):
+        case = self.borrow(DelegatedWriteTrialTest())
+        info = case.start_cli_trial()
+        state_path = info["state_path"]
+        case.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "history-event-1")
+        case.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "history-event-2")
+        case.record_cli_event(state_path, "delegated_worker_finished",
+                              {"attempt_id": "attempt-1",
+                               "completion_digest": digest("completion")},
+                              "history-event-3")
+        case.record_cli_event(state_path, "candidate_received",
+                              {"attempt_id": "attempt-1",
+                               "paths": ["product/example.py"],
+                               "diff_digest": digest("diff"),
+                               "result_state_digest": digest("result")},
+                              "history-event-4")
+        case.record_cli_event(state_path, "delegated_attempt_closed",
+                              {"outcome": "aborted_scheme_redesign",
+                               "reason": "Fixture scheme redesign closure."},
+                              "history-event-5")
+        with chdir(case.repo):
+            registry = STATE_MODULE.trial_read_registry(case.repo)
+        self.assertTrue(registry["reservations"]["trial-approval-1"]["closed"])
+        stored = json.loads(Path(state_path).read_text())
+        self.assertEqual(stored["schema_version"],
+                         STATE_MODULE.TRIAL_SCHEMA_VERSION)
+        self.assertEqual(stored["journal"]["event_count"], 5)
+        self.assertEqual(
+            stored["current_work"]["closed"]["evidence"]["outcome"],
+            "aborted_scheme_redesign")
+        # The dedicated reader replays the journal, including the
+        # check against the control record's position.
+        with chdir(case.repo):
+            replayed, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=case.repo)
+        self.assertEqual(replayed, stored)
+        # The common reader does not dispatch schema 9 to the
+        # dedicated reader: presented with a trial state it refuses,
+        # which pins the current dispatch shape.
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.read_state_with_digest(Path(state_path))
+        journal = Path(state_path + ".events.jsonl")
+        with journal.open("ab") as handle:
+            handle.write(b"garbage\n")
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.trial_read_state(Path(state_path), stored)
+
+    def test_schema10_uses_the_same_dedicated_reader_shape(self):
+        case = self.borrow(StandingDelegatedWriteTest())
+        _policy_commit, head, relative = case.prepare_standing()
+        case.standing_init("standing-history.state", "standing-history-run",
+                           relative, head)
+        state_path = case.base / "standing-history.state"
+        stored = json.loads(state_path.read_text())
+        self.assertEqual(stored["schema_version"],
+                         STATE_MODULE.STANDING_SCHEMA_VERSION)
+        with chdir(case.repo):
+            replayed, _evidence = STATE_MODULE.standing_read_state(
+                state_path, stored, root=case.repo)
+        self.assertEqual(replayed, stored)
+        # Like schema 9, schema 10 is not dispatched by the common
+        # reader; its callers select the dedicated reader themselves.
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.read_state_with_digest(state_path)
+
+
 if __name__ == "__main__":
     unittest.main()

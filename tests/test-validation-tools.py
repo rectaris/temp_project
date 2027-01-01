@@ -8,6 +8,7 @@ import unittest
 from validation_tools.changes import ValidateChangesTest
 from validation_tools.execution_state_core import (
     DelegatedWriteTrialTest,
+    HistoryReplayTest,
     NecessityExecutionTest,
     SpecificationAliasTest,
     StandingDelegatedWriteTest,
