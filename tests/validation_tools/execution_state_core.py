@@ -9836,6 +9836,198 @@ class StandingDelegatedWriteTest(unittest.TestCase):
         self.assertNotIn("standing-run-clone2-revival",
                          control["executions"])
 
+    def test_standing_init_refuses_write_scope_touching_authority(self):
+        # Stage 2, item 8, standing side: a write scope naming a
+        # validation-authority path is refused at the start, before
+        # any state exists. The path reaches the refusal through the
+        # fixed selector classification: it is not part of the
+        # record's declared authority scope, so no other check can
+        # produce this refusal.
+        _policy_commit, head, relative = self.prepare_standing(
+            record_overrides={"write_scope": ["scripts/mandatory-check.py"]})
+        refused = self.standing_init("standing-authority-scope.state",
+                                     "standing-run-authority-scope",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("validation-authority", refused.stderr)
+        self.assertFalse(
+            (self.base / "standing-authority-scope.state").exists())
+
+    def test_standing_candidate_refuses_path_outside_write_scope(self):
+        # Stage 2, item 7, standing side: a candidate naming a path
+        # outside the admitted write scope is refused when it is
+        # received, and no candidate is recorded for the finished
+        # attempt.
+        _policy_commit, head, relative = self.prepare_standing()
+        state_path = str(self.base / "standing-outside.state")
+        self.standing_init("standing-outside.state", "standing-run-outside",
+                           relative, head)
+        serial = 0
+
+        def record_event(kind, evidence, check=True):
+            nonlocal serial
+            serial += 1
+            return self.cli(
+                "standing-record", state_path,
+                "--run-id", "standing-run-outside",
+                "--event-id", f"outside-event-{serial}",
+                "--event-type", kind,
+                "--evidence-file",
+                self.evidence_file(f"standing-outside-{serial}", evidence),
+                check=check)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial",
+                      "basis_digest": ""})
+        record_event("delegated_attempt_started",
+                     {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1",
+                      "completion_digest": digest("completion")})
+        refused = record_event(
+            "candidate_received",
+            {"attempt_id": "attempt-1", "paths": ["scripts/escape.py"],
+             "diff_digest": digest("diff"),
+             "result_state_digest": digest("result")},
+            check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("outside the admitted write scope", refused.stderr)
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.standing_read_state(
+                Path(state_path), stored)
+        self.assertIsNone(state["current_work"]["candidate"])
+
+    def test_standing_candidate_refuses_authority_path_beyond_declared_scope(self):
+        # Stage 2, item 8, standing side: a state admitted with the
+        # classification patched out (to simulate an admission that
+        # never applied it) still cannot receive a candidate whose
+        # path the adopted rules protect but the record's declared
+        # authority scope omits: the candidate check applies the
+        # adopted rules itself. The path sits inside the admitted
+        # write scope, so only the authority check can refuse it.
+        _policy_commit, head, relative = self.prepare_standing(
+            record_overrides={"write_scope": ["product/example.py",
+                                              "scripts/mandatory-check.py"]})
+        arguments = SimpleNamespace(
+            state=str(self.base / "standing.state"),
+            run_id="standing-run-1",
+            execution_policy="docs/agent/delegation-policy.json",
+            execution_policy_commit=head,
+            acceptance_record=relative,
+            acceptance_publication_commit=head, source_head=head)
+        with mock.patch.object(STATE_MODULE, "trial_authority_classified",
+                               return_value=False):
+            with chdir(self.repo):
+                STATE_MODULE.standing_init(arguments, root=self.repo)
+
+        def operate(kind, evidence, event_id):
+            call = SimpleNamespace(
+                state=arguments.state, run_id="standing-run-1",
+                event_id=event_id, event_type=kind,
+                evidence_file=self.evidence_file(event_id, evidence),
+                target_digest="", elapsed_seconds=0.0,
+                review_receipt=None, review_resource_manifest=None,
+                handoff_attestation=None)
+            with chdir(self.repo):
+                STATE_MODULE.standing_operation(call, root=self.repo)
+
+        operate("delegated_attempt_reserved",
+                {"attempt_id": "attempt-1", "kind": "initial",
+                 "basis_digest": ""}, "op-1")
+        operate("delegated_attempt_started",
+                {"attempt_id": "attempt-1"}, "op-2")
+        operate("delegated_worker_finished",
+                {"attempt_id": "attempt-1",
+                 "completion_digest": digest("completion")}, "op-3")
+        with self.assertRaises(STATE_MODULE.StateError) as caught:
+            operate("candidate_received",
+                    {"attempt_id": "attempt-1",
+                     "paths": ["scripts/mandatory-check.py"],
+                     "diff_digest": digest("diff"),
+                     "result_state_digest": digest("result")}, "op-4")
+        self.assertIn("validation-authority", str(caught.exception))
+
+    def test_standing_acceptance_refuses_rename_from_outside_candidate_paths(self):
+        # Stage 2, item 7, standing side: the candidate commit
+        # renames a protected script into the one candidate path.
+        # Enumerated without rename coalescing, the accepted commit
+        # names the out-of-scope source deletion as well, so
+        # acceptance refuses it as a path difference even though
+        # the candidate itself named only the destination.
+        _policy_commit, _head, relative = self.prepare_standing()
+        protected = self.repo / "scripts/mandatory-check.py"
+        protected.parent.mkdir(parents=True, exist_ok=True)
+        protected.write_text("# protected check\n")
+        protected_head = self.commit_all("protected script")
+        state_path = str(self.base / "standing-rename.state")
+        self.standing_init("standing-rename.state", "standing-run-rename",
+                           relative, protected_head)
+        serial = 0
+
+        def record_event(kind, evidence, *extra, check=True):
+            nonlocal serial
+            serial += 1
+            return self.cli(
+                "standing-record", state_path,
+                "--run-id", "standing-run-rename",
+                "--event-id", f"rename-event-{serial}",
+                "--event-type", kind,
+                "--evidence-file",
+                self.evidence_file(f"standing-rename-{serial}", evidence),
+                *extra, check=check)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial",
+                      "basis_digest": ""})
+        record_event("delegated_attempt_started",
+                     {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1",
+                      "completion_digest": digest("completion")})
+        destination = self.repo / "product/example.py"
+        destination.parent.mkdir(parents=True)
+        subprocess.run(
+            ["git", "mv", "scripts/mandatory-check.py", "product/example.py"],
+            cwd=self.repo, check=True)
+        accepted_commit = self.commit_all("rename candidate")
+        candidate_diff = subprocess.run(
+            ["git", "diff", "--binary", "--full-index", protected_head,
+             accepted_commit, "--", "product/example.py"],
+            cwd=self.repo, check=True, capture_output=True).stdout
+        candidate_digest = digest(candidate_diff)
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1",
+                      "paths": ["product/example.py"],
+                      "diff_digest": candidate_digest,
+                      "result_state_digest": digest("result")})
+        receipt_path, manifest_path, review_evidence = (
+            self.standing_review_artifacts(
+                "standing-run-rename", "attempt-1", candidate_digest))
+        record_event("parent_review", review_evidence,
+                     "--review-receipt", receipt_path,
+                     "--review-resource-manifest", manifest_path)
+        handoff_evidence = {
+            "handoff_id": "handoff-1", "runner": "vps-fixture",
+            "diff_digest": candidate_digest, "base_head": protected_head,
+            "preflight_passed": True,
+            "commands": [{"command": name, "exit_code": 0,
+                          "output_digest": digest(name)}
+                         for name in ("focused-check", "authoritative-check")],
+            "failure_classification": "none",
+            "attestation_digest": digest("attestation")}
+        attestation_path = self.standing_handoff_attestation(
+            "standing-run-rename", handoff_evidence)
+        record_event("validation_handoff_recorded", handoff_evidence,
+                     "--handoff-attestation", attestation_path)
+        record_event("candidate_ready_to_apply",
+                     {"diff_digest": candidate_digest})
+        record_event("delegated_attempt_closed", {"outcome": "applied"})
+        refused = record_event("implementation_accepted",
+                               {"commit": accepted_commit}, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("paths differ", refused.stderr)
+
     def test_standing_init_and_record_through_cli(self):
         policy_commit, head, relative = self.prepare_standing()
         # A second task's record, committed after the first, so the
