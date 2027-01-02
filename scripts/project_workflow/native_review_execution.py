@@ -893,6 +893,8 @@ def _run_delegated_turn(reader: Any, session: Any, *, runtime_fd: int, runtime: 
                     facts["conflict"] = True
                     return
                 echo = content[0]["text"]
+                if echo != request_text:
+                    facts["conflict"] = True
                 if facts["echo"] is not None and facts["echo"] != echo:
                     facts["conflict"] = True
                 elif method == "item/completed":
