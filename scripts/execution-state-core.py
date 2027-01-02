@@ -7362,6 +7362,7 @@ TRIAL_WORK_KEYS = {
 TRIAL_EVENT_TYPES = {
     "delegated_attempt_reserved", "delegated_attempt_started",
     "delegated_worker_finished", "delegated_attempt_reservation_cancelled",
+    "delegated_attempt_launch_failed",
     "candidate_received", "parent_review",
     "validation_handoff_recorded", "failure_diagnosis", "candidate_ready_to_apply",
     "delegated_attempt_closed", "implementation_accepted",
@@ -7736,6 +7737,34 @@ def trial_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         # correction that replaced it is gone; the invalidation lives
         # only in this event, so replaying a correction reservation
         # recorded before this event type existed is unchanged.
+        work["open_attempt"] = None
+        work["candidate"] = None
+        work["review"] = None
+        work["validation_handoff"] = None
+        work["ready_to_apply"] = False
+    elif kind == "delegated_attempt_launch_failed":
+        cloud_exact(evidence, {"attempt_id", "reason"},
+                    "trial attempt launch failure")
+        cloud_text(evidence["reason"], "trial attempt launch failure reason", 4000)
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] \
+                or attempt["stage"] != "started":
+            raise StateError("trial launch failure does not match the started attempt")
+        # The launch failure ends an attempt whose start was recorded
+        # but whose worker never ran: the launcher itself refused the
+        # start (for example, the model the profile names is not
+        # served), so the parent records it only on the launcher's own
+        # error, never on the absence of later events — a started
+        # attempt whose worker may have run still ends only through
+        # worker completion. The reservation stays consumed, and the
+        # diagnosis record and the environment retry count are
+        # untouched, as in the reservation cancellation. A correction
+        # attempt's launch failure also drops the superseded candidate
+        # it left standing, together with its review, handoff and
+        # ready decision, for the cancellation's reason; the
+        # invalidation lives only in this event, so replaying a
+        # history recorded before this event type existed is
+        # unchanged.
         work["open_attempt"] = None
         work["candidate"] = None
         work["review"] = None
@@ -9539,6 +9568,7 @@ STANDING_WORK_KEYS = {
 STANDING_EVENT_TYPES = {
     "delegated_attempt_reserved", "delegated_attempt_started",
     "delegated_worker_finished", "delegated_attempt_reservation_cancelled",
+    "delegated_attempt_launch_failed",
     "candidate_received", "parent_review",
     "validation_handoff_recorded", "failure_diagnosis", "candidate_ready_to_apply",
     "delegated_attempt_closed", "implementation_accepted",
@@ -10059,6 +10089,34 @@ def standing_fold(state: dict[str, Any], event: dict[str, Any]) -> None:
         # correction that replaced it is gone; the invalidation lives
         # only in this event, so replaying a correction reservation
         # recorded before this event type existed is unchanged.
+        work["open_attempt"] = None
+        work["candidate"] = None
+        work["review"] = None
+        work["validation_handoff"] = None
+        work["ready_to_apply"] = False
+    elif kind == "delegated_attempt_launch_failed":
+        cloud_exact(evidence, {"attempt_id", "reason"},
+                    "standing attempt launch failure")
+        cloud_text(evidence["reason"], "standing attempt launch failure reason", 4000)
+        attempt = work["open_attempt"]
+        if not attempt or attempt["attempt_id"] != evidence["attempt_id"] \
+                or attempt["stage"] != "started":
+            raise StateError("standing launch failure does not match the started attempt")
+        # The launch failure ends an attempt whose start was recorded
+        # but whose worker never ran: the launcher itself refused the
+        # start (for example, the model the profile names is not
+        # served), so the parent records it only on the launcher's own
+        # error, never on the absence of later events — a started
+        # attempt whose worker may have run still ends only through
+        # worker completion. The reservation stays consumed, and the
+        # diagnosis record and the environment retry count are
+        # untouched, as in the reservation cancellation. A correction
+        # attempt's launch failure also drops the superseded candidate
+        # it left standing, together with its review, handoff and
+        # ready decision, for the cancellation's reason; the
+        # invalidation lives only in this event, so replaying a
+        # history recorded before this event type existed is
+        # unchanged.
         work["open_attempt"] = None
         work["candidate"] = None
         work["review"] = None
