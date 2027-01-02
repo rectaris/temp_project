@@ -2,6 +2,16 @@
 
 ## 未リリース
 
+- 定義の組み替え（全面委任）の段階5の再開始のため、独立レビューの振り分けの経路へ恒常（schema 10）の受け付けを実装した（Issue #330）。
+  振り分けと収集（scripts/project_workflow/native_review_execution.py）が恒常を明示的に拒否していたため、最初の恒常の委任実行（Issue #318）は候補の受け取りまで進んだ後に、親の独立レビューの段階で停止した。
+  試行（schema 9）の分岐と対称な恒常の分岐を、振り分けと収集へ足した。
+  claim の識別は、実行、開始権、attempt、候補へ結び付け（試行の承認識別に当たる位置に開始権を置く）、レビュー担当セッションは試行と同じく振り分けの前に作り、実行はそのセッションの再開として行う。
+  収集は、中心の validate_standing_review_receipt を通る receipt と、standing-record の parent_review と failure_diagnosis が消費する証拠を出す。
+  診断の receipt の鮮度確認も、試行と同じ形で収集の段階に置いた。
+  入力の準備（scripts/project_workflow/native_review_inputs.py）と中心（scripts/execution-state-core.py）は恒常を受け付け済みであり、変えていない。
+  仕様（docs/agent/SPEC_EXECUTION_STATE.md）の schema 10 の項へ、この経路の位置づけを記録した。
+  配布側の固定対象ファイル（Issue #288）には触っていない。
+
 - 定義の組み替え（全面委任）の段階5の再開始のため、コントローラを再採用した（Issue #326）。
   方針ファイル（docs/agent/delegation-policy.json）の controller_adoption_commit を、e44e89440b3d0ce4a3812742c721f4fe2a52a7e0 から e7a1899de41486a5b0f354b3d793580e1483a36b（PR #325 のマージコミット）へ進めた。
   段階4の採用（Issue #317）の後に PR #323 が実行管理の中心（scripts/execution-state-core.py）を変えたため、現在の main の中心コードが採用コミットの内容と一致せず、最初の恒常の委任実行（Issue #318）の再開始が開始の確認で拒否されたことへの対処である。

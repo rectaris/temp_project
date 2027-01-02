@@ -140,6 +140,67 @@ def trial_binding(controller: Any, state: dict[str, Any],
             "failure_digest": None}
 
 
+def standing_binding(controller: Any, state: dict[str, Any],
+                     state_path: str, packet: dict[str, Any],
+                     purpose: str = "review") -> dict[str, Any]:
+    """Bind one native effect to a standing delegated-write review.
+
+    A standing execution has no lifecycle state and no failure event:
+    its native purposes are the parent review of the received
+    candidate and, while a diagnosis hold is latched, a diagnosis
+    review of that candidate, so the binding carries the same fields
+    as the trial binding with those two slots empty, records the
+    purpose it was asked for, and the packet itself carries the
+    standing identities.
+    """
+    return {"repository_root": str(controller.repository_root()),
+            "state_path": str(Path(state_path).absolute()), "run_id": state["run_id"],
+            "lifecycle_state": None, "purpose": purpose,
+            "execution_genesis_digest": state["genesis_digest"],
+            "packet": packet, "packet_digest": controller.canonical_digest(packet),
+            "failure_digest": None}
+
+
+def standing_diagnosis_link(controller: Any, state: dict[str, Any]) -> dict[str, Any]:
+    """The diagnosis binding a standing diagnosis dispatch fixes.
+
+    Mirrors the preparation module's link: the recorded validation
+    handoff whose content failure latched the diagnosis hold, and the
+    basis receipt the controller's own definition derives from the
+    folded work — the recorded diagnosis's receipt when one exists,
+    otherwise the pre-failure parent review's receipt, otherwise the
+    empty string.
+    """
+    work = state["current_work"]
+    handoff = work["validation_handoff"]
+    failed = handoff["event_digest"] if handoff is not None else ""
+    return {"failed_handoff_digest": failed,
+            "basis_receipt_digest": controller.standing_diagnosis_basis_digest(work)}
+
+
+def require_fresh_standing_diagnosis_receipt(state: dict[str, Any], receipt_digest: str) -> None:
+    """Refuse a diagnosis receipt that reuses a recorded receipt.
+
+    The receipt must differ from both the pre-failure parent review's
+    receipt and any earlier diagnosis's receipt. The standing fold
+    makes the same check when the diagnosis is recorded; collection
+    makes it first, so a reused receipt fails closed here instead of
+    producing a parent command that cannot record anything.
+    """
+    work = state["current_work"]
+    recorded = [work[slot]["evidence"]["receipt_digest"]
+                for slot in ("review", "diagnosis") if work[slot] is not None]
+    if work["diagnosis"] is not None:
+        # The diagnosis reference accumulates the receipts of every
+        # earlier diagnosis for this candidate as each diagnosis is
+        # folded; the freshness check covers all of them, not only
+        # the latest diagnosis.
+        recorded += list(work["diagnosis"].get("prior_receipt_digests", []))
+    if receipt_digest in recorded:
+        raise ExecutionError(
+            "standing diagnosis receipt reuses a recorded parent review or diagnosis receipt")
+
+
 PROXY_ENVIRONMENT_NAMES = ("http_proxy", "https_proxy", "all_proxy",
                            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
                            "no_proxy", "NO_PROXY")
@@ -355,7 +416,7 @@ def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
                           environment: dict[str, str], root: Path, model: str) -> tuple[str, dict[str, Any]]:
     """Create the persistent reviewer thread locally; never start a model turn.
 
-    The trial review receipt's packet covers the reviewer session
+    The delegated review receipt's packet covers the reviewer session
     digest, so the session must exist before preparation names it.
     Creation applies the same route resolution as the route probe:
     the existing subscription route and account are verified locally,
@@ -508,11 +569,37 @@ def _claim_record(controller: Any, state: dict[str, Any], record: dict[str, Any]
                             failed_handoff_digest=diagnosis["failed_handoff_digest"],
                             basis_receipt_digest=diagnosis["basis_receipt_digest"])
         key = {"trial_identity_digest": controller.canonical_digest(identity)}
+    elif "standing" in record:
+        # A standing execution has no review reservation either. The
+        # claim identity is the run, start right, attempt and candidate
+        # the packet binds, without the reviewer session, for the same
+        # reason as the trial claim: dispatch creates a fresh session
+        # every time, so a key covering the session would name a new
+        # claim on each dispatch and the one-shot protection would
+        # never engage. The start right takes the place the trial's
+        # approval identity holds in its key.
+        packet = record["packet"]
+        identity = {"run_id": packet["run_id"],
+                    "start_right_id": record["standing"]["start_right_id"],
+                    "attempt_id": packet["attempt_id"],
+                    "candidate_diff_digest": packet["candidate_diff_digest"]}
+        diagnosis = record["standing"].get("diagnosis") if isinstance(record.get("standing"), dict) else None
+        if diagnosis is not None:
+            # A diagnosis claim is keyed by the same standing identity
+            # plus the diagnosis purpose and the diagnosis binding the
+            # dispatch record saved, exactly as for a trial, so
+            # collection recomputes the key from the saved values
+            # alone.
+            identity.update(purpose="diagnosis",
+                            failed_handoff_digest=diagnosis["failed_handoff_digest"],
+                            basis_receipt_digest=diagnosis["basis_receipt_digest"])
+        key = {"standing_identity_digest": controller.canonical_digest(identity)}
     elif record["purpose"] == "route":
         key = {"route_packet_digest": record["packet_digest"]}
     else:
         key = {"review_reservation_digest": reservation}
-    if "trial" not in record and record["purpose"] != "route" and not isinstance(reservation, str):
+    if ("trial" not in record and "standing" not in record
+            and record["purpose"] != "route" and not isinstance(reservation, str)):
         raise ExecutionError("native effect has no exact existing review reservation")
     key.update(execution_genesis_digest=state["genesis_digest"])
     path = Path(record["state_path"]).parent / ("native-dispatch-" + controller.canonical_digest(key)[7:] + ".json")
@@ -684,15 +771,7 @@ def dispatch(args: Any, inputs: Any) -> int:
                                    purpose=args.purpose) as current:
             controller, state, _, _, _, purpose = current
             root = controller.repository_root()
-            if state.get("schema_version") == controller.STANDING_SCHEMA_VERSION:
-                # Preparation for a standing execution is admitted by
-                # the input module, but this dispatch route's claim,
-                # session and recording steps are built for plan and
-                # trial executions; a standing dispatch must not fall
-                # through into the plan path and fail on plan fields
-                # the standing state does not carry.
-                raise ExecutionError(
-                    "standing delegated-write native dispatch is not admitted by this route")
+            standing = state.get("schema_version") == controller.STANDING_SCHEMA_VERSION
             trial = state.get("schema_version") == controller.TRIAL_SCHEMA_VERSION
             candidate_worktree = getattr(args, "trial_candidate_worktree", None)
             if trial:
@@ -704,18 +783,31 @@ def dispatch(args: Any, inputs: Any) -> int:
                     raise ExecutionError("delegated-write trial dispatch is the plain review or diagnosis purpose only")
                 if not isinstance(candidate_worktree, str) or not candidate_worktree:
                     raise ExecutionError("trial dispatch requires the candidate worktree the parent staged")
+            elif standing:
+                if (purpose not in ("review", "diagnosis") or args.lifecycle_state is not None
+                        or args.before_evidence or args.after_evidence
+                        or args.authoring_input is not None or args.read_guidance
+                        or args.previous_inputs is not None
+                        or args.diagnosis_observations is not None):
+                    raise ExecutionError("standing delegated-write dispatch is the plain review or diagnosis purpose only")
+                if not isinstance(candidate_worktree, str) or not candidate_worktree:
+                    raise ExecutionError("standing dispatch requires the candidate worktree the parent staged")
             else:
                 controller.necessity_task_binding(state["plan_path"], "dispatching parent-owned native evidence")
             profile, profile_digest = native_profile(reader, root, state["source_head"])
-            if trial:
-                # The trial receipt's packet covers the reviewer session
-                # digest, so the session is created and its route and
-                # account verified before preparation names it; the run
-                # below resumes this exact session for its first turn,
-                # which is what makes the packet producible at all.
+            if trial or standing:
+                # The delegated receipt's packet covers the reviewer
+                # session digest, so the session is created and its
+                # route and account verified before preparation names
+                # it; the run below resumes this exact session for its
+                # first turn, which is what makes the packet producible
+                # at all.
                 session_id, session_route = _start_review_session(
                     reader, runtime_fd, runtime, environment, root, profile["model"])
-                runtime["trial_route"] = session_route
+                if trial:
+                    runtime["trial_route"] = session_route
+                else:
+                    runtime["standing_route"] = session_route
                 prepared = inputs.prepare(state_path=args.plan_execution_state,
                                           run_id=args.orchestration_run_id,
                                           lifecycle_state=None, purpose=purpose,
@@ -741,24 +833,28 @@ def dispatch(args: Any, inputs: Any) -> int:
                 raise ExecutionError("native request exceeds its bound; no required source is omitted")
             packet = packet_from_request(controller, request.decode("utf-8"))
             expected = trial_binding(controller, state, args.plan_execution_state, packet, purpose) if trial \
+                else standing_binding(controller, state, args.plan_execution_state, packet, purpose) if standing \
                 else binding(controller, state, purpose, args.plan_execution_state, args.lifecycle_state, packet)
             scripts = inputs.scripts_directory()
             task = "Read-only native route probe only." if purpose == "route" else "Independently inspect the admitted exact native source request; no execution or writes."
             resolution = _local_python(
                 local_processes, [str(scripts / "run-read-only-worker.py"), "deep_review",
                                   "--task", task, "--model", profile["model"], "--task-authorized",
-                                  "--input", state["trial"]["acceptance_path"] if trial else state["plan_path"]], root)
+                                  "--input", state["trial"]["acceptance_path"] if trial
+                                  else state["standing"]["acceptance_path"] if standing
+                                  else state["plan_path"]], root)
             if resolution.returncode:
                 raise ExecutionError("existing native capability selection refused")
             selected = controller.cloud_json(resolution.stdout)
             if (selected.get("record_type") != "read_only_resolution" or selected.get("backend") != "codex"
                     or selected.get("process_started") is not False or selected.get("profiles") != ["change_reviewer"]):
                 raise ExecutionError("existing native capability did not resolve to its unchanged review profile")
-            # The route probe runs for a trial as well: it verifies the
-            # route and account again here, and _run_native re-verifies
-            # them immediately before invocation, exactly as for a plan
-            # review. The trial's own session route stays recorded
-            # separately under trial_route.
+            # The route probe runs for a delegated dispatch as well:
+            # it verifies the route and account again here, and
+            # _run_native re-verifies them immediately before
+            # invocation, exactly as for a plan review. The delegated
+            # session's own route stays recorded separately under
+            # trial_route or standing_route.
             runtime["provider_route"] = _configured_route(
                 reader, runtime_fd, runtime, environment, root, profile["model"])
             request_digest = controller.digest(request)
@@ -806,9 +902,23 @@ def dispatch(args: Any, inputs: Any) -> int:
                     # from these saved values alone and never
                     # re-selects a basis from the later state.
                     record["trial"]["diagnosis"] = trial_diagnosis_link(state)
+            if standing:
+                candidate = state["current_work"]["candidate"]
+                record["standing"] = {"start_right_id": state["standing"]["start_right_id"],
+                                      "attempt_id": candidate["attempt_id"],
+                                      "candidate_diff_digest": candidate["diff_digest"],
+                                      "reviewer_session_id": session_id,
+                                      "candidate_worktree": candidate_worktree}
+                if purpose == "diagnosis":
+                    # Fix the diagnosis binding into the dispatch
+                    # record, exactly as for a trial: collection
+                    # recomputes the claim key from these saved values
+                    # alone and never re-selects a basis from the later
+                    # state.
+                    record["standing"]["diagnosis"] = standing_diagnosis_link(controller, state)
             claim_path, claim_digest, run_directory = _claim_dispatch(reader, controller, state, record, destination)
             record.update(claim_path=str(claim_path), claim_digest=claim_digest)
-        if trial:
+        if trial or standing:
             # Resume the session created above: its first turn is this
             # request, the thread already carries the read-only sandbox,
             # and the model and effort are restated for the turn.
@@ -868,10 +978,15 @@ def collect(args: Any, inputs: Any) -> int:
                                lifecycle_state=record["lifecycle_state"], purpose=record["purpose"]) as current:
         controller, state, _, _, _, purpose = current
         trial = "trial" in record
+        standing = "standing" in record
         if trial:
             if (record["lifecycle_state"] is not None or record["purpose"] not in ("review", "diagnosis")
                     or state.get("schema_version") != controller.TRIAL_SCHEMA_VERSION):
                 raise ExecutionError("native trial process does not bind a delegated-write trial review")
+        elif standing:
+            if (record["lifecycle_state"] is not None or record["purpose"] not in ("review", "diagnosis")
+                    or state.get("schema_version") != controller.STANDING_SCHEMA_VERSION):
+                raise ExecutionError("native standing process does not bind a standing delegated-write review")
         else:
             controller.necessity_task_binding(state["plan_path"], "comparing parent-owned native evidence")
         if not directory.is_absolute():
@@ -879,6 +994,7 @@ def collect(args: Any, inputs: Any) -> int:
         reader.review_evidence_destination(controller.repository_root(), directory)
         packet = packet_from_request(controller, request.decode("utf-8"))
         expected = trial_binding(controller, state, record["state_path"], packet, record["purpose"]) if trial \
+            else standing_binding(controller, state, record["state_path"], packet, record["purpose"]) if standing \
             else binding(controller, state, purpose, record["state_path"], record["lifecycle_state"], packet)
         if any(record.get(key) != value for key, value in expected.items()):
             raise ExecutionError("native process no longer binds the exact current state and purpose")
@@ -887,6 +1003,11 @@ def collect(args: Any, inputs: Any) -> int:
                                       lifecycle_state=None, purpose=record["purpose"],
                                       reviewer_session_digest=packet["reviewer_session_digest"],
                                       candidate_worktree=record["trial"]["candidate_worktree"])
+        elif standing:
+            prepared = inputs.prepare(state_path=record["state_path"], run_id=record["run_id"],
+                                      lifecycle_state=None, purpose=record["purpose"],
+                                      reviewer_session_digest=packet["reviewer_session_digest"],
+                                      candidate_worktree=record["standing"]["candidate_worktree"])
         else:
             prepared = inputs.prepare(state_path=record["state_path"], run_id=record["run_id"],
                                       lifecycle_state=record["lifecycle_state"], purpose=purpose,
@@ -993,6 +1114,85 @@ def collect(args: Any, inputs: Any) -> int:
                             "finding_severities": list(findings)}
                 evidence_name = "trial-review-evidence.json"
                 command.extend(["trial-record", record["state_path"], "--run-id", record["run_id"],
+                                "--event-id", args.event_id, "--event-type", "parent_review",
+                                "--evidence-file", str(directory / evidence_name),
+                                "--review-receipt", str(directory / name),
+                                "--review-resource-manifest", str(manifest)])
+            if controller.review_route_manifest_digest(manifest) != manifest_digest:
+                raise ExecutionError("runtime manifest changed during result comparison")
+            if reader.read_owned(directory / "process.json", limit=MAX_PROCESS_RECORD_BYTES) != raw:
+                raise ExecutionError("native process record changed during comparison")
+            if (reader.read_owned(claim_path, limit=MAX_PROCESS_RECORD_BYTES) != claim_raw
+                    or reader.read_owned(directory / "started.json", limit=MAX_PROCESS_RECORD_BYTES) != started_raw):
+                raise ExecutionError("dispatch claim or process-start evidence changed during comparison")
+            reader.write_new(directory / name, reader.canonical(receipt))
+            reader.write_new(directory / evidence_name, reader.canonical(evidence))
+            if purpose == "diagnosis":
+                reader.write_new(directory / collection_name, reader.canonical(collection))
+            reader.sync_directory(directory)
+            print(json.dumps({"purpose": purpose, "evidence_path": str(directory / name),
+                              "parent_command": command, "receipt_admitted": False,
+                              "diagnosis_confirmed": False, "product_accepted": False}, sort_keys=True))
+            return 0
+        if standing:
+            if session != packet["reviewer_session_digest"]:
+                raise ExecutionError("native reviewer session differs from the standing packet session")
+            findings = controller.review_verdict_from_manifest(manifest, session)
+            receipt = {"schema_version": 1, **packet, "packet_digest": record["packet_digest"],
+                       "inheritance_evidence_digest": inheritance, "inherited_turns": 0}
+            controller.validate_standing_review_receipt(receipt, state)
+            receipt_digest = controller.canonical_digest(receipt)
+            name = "receipt.json"
+            if purpose == "diagnosis":
+                # A diagnosis receipt must be fresh against both
+                # recorded receipts, exactly as for a trial: the fold's
+                # own freshness check remains the final word; this is
+                # its early, fail-closed counterpart.
+                require_fresh_standing_diagnosis_receipt(state, receipt_digest)
+                diagnosis = record["standing"].get("diagnosis")
+                if not isinstance(diagnosis, dict):
+                    raise ExecutionError("standing diagnosis process has no saved diagnosis binding")
+                # The packet the reviewer actually received must carry
+                # the diagnosis binding the dispatch record saved, as
+                # for a trial: a packet without them is an ordinary
+                # review packet, and its receipt records no diagnosis
+                # however fresh it is.
+                if (packet.get("purpose") != "diagnosis"
+                        or packet.get("failed_handoff_digest")
+                        != diagnosis["failed_handoff_digest"]
+                        or packet.get("basis_receipt_digest")
+                        != diagnosis["basis_receipt_digest"]):
+                    raise ExecutionError(
+                        "standing diagnosis packet does not bind the saved diagnosis purpose, "
+                        "failed handoff and basis receipt")
+                # The diagnosis evidence file carries only the event
+                # fields collection can fill, exactly as for a trial:
+                # the parent completes the remaining fields (the
+                # reproduction digest, the diagnosis result, the
+                # classification and whether an invariant is affected)
+                # in that file from its own diagnosis work. The
+                # manifest digest and the finding severities are
+                # collection information for the parent and are written
+                # to a separate file that is never recorded as event
+                # evidence.
+                evidence = {"handoff_digest": diagnosis["failed_handoff_digest"],
+                            "receipt_digest": receipt_digest,
+                            "basis_receipt_digest": diagnosis["basis_receipt_digest"]}
+                evidence_name = "standing-diagnosis-evidence.json"
+                collection = {"manifest_digest": manifest_digest,
+                              "finding_severities": list(findings)}
+                collection_name = "standing-diagnosis-collection.json"
+                command.extend(["standing-record", record["state_path"], "--run-id", record["run_id"],
+                                "--event-id", args.event_id, "--event-type", "failure_diagnosis",
+                                "--evidence-file", str(directory / evidence_name),
+                                "--review-receipt", str(directory / name),
+                                "--review-resource-manifest", str(manifest)])
+            else:
+                evidence = {"receipt_digest": receipt_digest,
+                            "manifest_digest": manifest_digest,
+                            "finding_severities": list(findings)}
+                evidence_name = "standing-review-evidence.json"
+                command.extend(["standing-record", record["state_path"], "--run-id", record["run_id"],
                                 "--event-id", args.event_id, "--event-type", "parent_review",
                                 "--evidence-file", str(directory / evidence_name),
                                 "--review-receipt", str(directory / name),
