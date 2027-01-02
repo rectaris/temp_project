@@ -774,7 +774,7 @@ def check_agent_model_profiles() -> None:
             "final high-risk judgment",
         ),
         ".codex/agents/fast_scoped_worker.toml": (
-            "gpt-5.6-terra",
+            "gpt-6.1-terra",
             "medium",
             'name = "fast_scoped_worker"',
             "Require an explicit write scope and predetermined validation",
@@ -786,7 +786,7 @@ def check_agent_model_profiles() -> None:
             'name = "repo_explorer"',
         ),
         ".codex/agents/scoped_worker.toml": (
-            "gpt-5.6-terra",
+            "gpt-6.1-terra",
             "medium",
             'name = "scoped_worker"',
             "Do not commit changes",

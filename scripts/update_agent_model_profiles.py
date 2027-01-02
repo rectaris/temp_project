@@ -17,9 +17,9 @@ PROFILES = {
     "change_reviewer": ("gpt-5.6-sol", "high"),
     "docs_researcher": ("gpt-5.6-luna", "medium"),
     "evidence_synthesizer": ("gpt-5.6-luna", "xhigh"),
-    "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
+    "fast_scoped_worker": ("gpt-6.1-terra", "medium"),
     "repo_explorer": ("gpt-5.6-luna", "low"),
-    "scoped_worker": ("gpt-5.6-terra", "medium"),
+    "scoped_worker": ("gpt-6.1-terra", "medium"),
 }
 
 # A retired model is no longer a project choice: Codex no longer serves it, so a

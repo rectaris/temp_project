@@ -200,9 +200,9 @@ def require_agent_model_profiles() -> None:
         "change_reviewer": ("gpt-5.6-sol", "high"),
         "docs_researcher": ("gpt-5.6-luna", "medium"),
         "evidence_synthesizer": ("gpt-5.6-luna", "xhigh"),
-        "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
+        "fast_scoped_worker": ("gpt-6.1-terra", "medium"),
         "repo_explorer": ("gpt-5.6-luna", "low"),
-        "scoped_worker": ("gpt-5.6-terra", "medium"),
+        "scoped_worker": ("gpt-6.1-terra", "medium"),
     }
     for name, (model, effort) in expected.items():
         text = read(f"template/.codex/agents/{name}.toml")
@@ -216,7 +216,7 @@ def require_fast_scoped_worker() -> None:
     text = path.read_text(encoding="utf-8")
     required = (
         'name = "fast_scoped_worker"',
-        'model = "gpt-5.6-terra"',
+        'model = "gpt-6.1-terra"',
         'model_reasoning_effort = "medium"',
         'sandbox_mode = "workspace-write"',
         "Require an explicit write scope and predetermined validation",
