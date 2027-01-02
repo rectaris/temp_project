@@ -9401,21 +9401,23 @@ class StandingDelegatedWriteTest(unittest.TestCase):
             shutil.copy2(ROOT / relative if relative.endswith("spec-index.yaml") else physical,
                          destination)
 
-    def register_control(self):
+    def register_control(self, repo=None):
         result = subprocess.run(
             [sys.executable, str(STATE_SCRIPT), "execution-control-init",
              "--repository-id", str(self.repository_id),
              "--repository-full-name", "fixture/standing-repo",
              "--repository-host", "example.invalid",
              "--basis", "validation fixture registration"],
-            cwd=self.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            cwd=self.repo if repo is None else repo,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if result.returncode != 0:
             raise AssertionError(f"control registration failed: {result.stderr}")
         return result
 
-    def cli(self, *arguments, check=True):
+    def cli(self, *arguments, check=True, repo=None):
         result = subprocess.run([sys.executable, str(STATE_SCRIPT), *arguments],
-                                cwd=self.repo, stdout=subprocess.PIPE,
+                                cwd=self.repo if repo is None else repo,
+                                stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
         if check and result.returncode != 0:
             raise AssertionError(f"standing CLI failed: {arguments}: {result.stderr}")
@@ -9570,14 +9572,15 @@ class StandingDelegatedWriteTest(unittest.TestCase):
         self.register_control()
         return policy_commit, head, relative
 
-    def standing_init(self, state_name, run_id, relative, head, check=True):
+    def standing_init(self, state_name, run_id, relative, head, check=True,
+                      repo=None):
         return self.cli("standing-init", str(self.base / state_name),
                         "--run-id", run_id,
                         "--execution-policy", "docs/agent/delegation-policy.json",
                         "--execution-policy-commit", head,
                         "--acceptance-record", relative,
                         "--acceptance-publication-commit", head,
-                        "--source-head", head, check=check)
+                        "--source-head", head, check=check, repo=repo)
 
     def test_standing_init_refuses_necessity2_policy(self):
         _policy_commit, head, relative = self.prepare_standing(policy="v2")
@@ -9752,6 +9755,86 @@ class StandingDelegatedWriteTest(unittest.TestCase):
                                      relative, head, check=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertFalse((self.base / "standing-no-status.state").exists())
+
+    def test_standing_init_refuses_same_task_started_in_another_clone(self):
+        # Stage 2, item 6: the control record is shared by every
+        # clone of one repository, so a standing execution started
+        # through one clone reserves its start right for all of
+        # them. A second clone presenting the same task at the same
+        # revision is refused: it creates no state file, adds no
+        # execution entry, and leaves the first clone's open
+        # reservation untouched.
+        subprocess.run(
+            ["git", "config", "remote.origin.url",
+             "https://example.invalid/fixture/standing-repo.git"],
+            cwd=self.repo, check=True)
+        _policy_commit, head, relative = self.prepare_standing()
+        clone = self.base / "clone2"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)],
+                       check=True)
+        subprocess.run(
+            ["git", "config", "remote.origin.url",
+             "https://example.invalid/fixture/standing-repo.git"],
+            cwd=clone, check=True)
+        self.register_control(repo=clone)
+        self.standing_init("standing-clone1.state", "standing-run-clone1",
+                           relative, head)
+        start_right = STATE_MODULE.standing_start_right_id(
+            "issue-999-fixture", digest("task-revision-issue-999-fixture"))
+        refused = self.standing_init(
+            "standing-clone2.state", "standing-run-clone2",
+            relative, head, check=False, repo=clone)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.base / "standing-clone2.state").exists())
+        with chdir(clone):
+            _path, control = STATE_MODULE.control_read_record(clone)
+        self.assertIn(start_right, control["reservations"])
+        self.assertEqual(
+            control["reservations"][start_right]["run_id"],
+            "standing-run-clone1")
+        self.assertFalse(control["reservations"][start_right]["closed"])
+        self.assertIn("standing-run-clone1", control["executions"])
+        self.assertNotIn("standing-run-clone2", control["executions"])
+        # Closing the first clone's execution does not revive the
+        # start right in the other clone either: the reservation
+        # stays in the shared record as consumed, so the same task
+        # at the same revision is refused there specifically as an
+        # already consumed start right, not merely as an active
+        # execution.
+        state_path = str(self.base / "standing-clone1.state")
+        for serial, (kind, evidence) in enumerate([
+                ("delegated_attempt_reserved",
+                 {"attempt_id": "attempt-1", "kind": "initial",
+                  "basis_digest": ""}),
+                ("delegated_attempt_started", {"attempt_id": "attempt-1"}),
+                ("delegated_worker_finished",
+                 {"attempt_id": "attempt-1",
+                  "completion_digest": digest("completion")}),
+                ("delegated_attempt_closed",
+                 {"outcome": "aborted_scheme_redesign",
+                  "reason": "Fixture terminal closure."})], start=1):
+            self.cli("standing-record", state_path,
+                     "--run-id", "standing-run-clone1",
+                     "--event-id", f"clone-event-{serial}",
+                     "--event-type", kind,
+                     "--evidence-file",
+                     self.evidence_file(f"standing-clone-evidence-{serial}",
+                                        evidence))
+        with chdir(clone):
+            _path, control = STATE_MODULE.control_read_record(clone)
+        self.assertTrue(control["reservations"][start_right]["closed"])
+        revival = self.standing_init(
+            "standing-clone2-revival.state", "standing-run-clone2-revival",
+            relative, head, check=False, repo=clone)
+        self.assertNotEqual(revival.returncode, 0)
+        self.assertIn("standing start right is already consumed",
+                      revival.stderr)
+        self.assertFalse(
+            (self.base / "standing-clone2-revival.state").exists())
+        with chdir(clone):
+            _path, control = STATE_MODULE.control_read_record(clone)
+        self.assertNotIn("standing-run-clone2-revival",
+                         control["executions"])
 
     def test_standing_init_and_record_through_cli(self):
         policy_commit, head, relative = self.prepare_standing()
