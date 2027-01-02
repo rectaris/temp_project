@@ -2,6 +2,19 @@
 
 ## 未リリース
 
+- 定義の組み替え（全面委任）の段階4として、方針の世代を採用した（Issue #317）。
+  開発側の方針ファイル（docs/agent/delegation-policy.json）を necessity-3 の形へ切り替えた。
+  schema_version は 3、execution_mode は `codex_coordinated`、write_delegation の state は `standing` である。
+  許可の範囲は設計文書4.2のまま変えていない（Tier 1 だけ、capability は `bounded_implementation` だけ、profile は `scoped_worker` と `fast_scoped_worker` だけ、risk と ambiguity はどちらも `high` を含まないこと、検証の経路は `vps_handoff` だけ）。
+  controller_adoption_commit には、段階1から段階3までの実行管理コードを含む main の先頭（PR #316 のマージコミット）を名指した。
+  owner_instruction と owner_source と safety は、過去の記録の移行の照合が同一性を求めるため、現在の値のまま残した。
+  この採用により、旧制度の新しい開始は閉じた。
+  schema 8（番号つき計画と親の直接実行）の開始と、schema 9（試行）の開始は、採用済みの necessity-3 方針では拒否される。
+  schema 9 の開始の拒否を確かめるテストを足した。
+  schema 10（恒常の委任）の開始は、この採用で可能になるが、最初の実行は段階5の扱いであり、この変更では開始していない。
+  配布側の固定対象ファイル（Issue #288）には触っていない。
+  方針ファイルの生成元（template/docs/agent/delegation-policy.json.jinja）も固定対象であり、生成先の方針は necessity-1 のままである。
+
 - 定義の組み替え（全面委任）の段階1として、仕様の文書と運用の規則をそろえた（Issue #305）。
   仕様の文書（docs/agent/SPEC_EXECUTION_STATE.md）に、恒常の委任（方針 necessity-3、実行 schema 10）の節を足した。
   記録の形ごとの意味と、承認の3つの単位（制度への承認、作業の受け入れと開始の権利、所有者に残された個別の判断）を分けて書いた。
