@@ -27,16 +27,83 @@ from .support import ROOT, load_module
 
 TRIAL_APP_SERVER_PEER = r'''
 import json
+import os
+from pathlib import Path
+import subprocess
 import sys
+
+SESSION = "trial-dispatch-offline-session"
+root = Path.cwd()
+hook = root / ".codex/hooks/agent_log_event.py"
 
 def emit(value):
     sys.stdout.write(json.dumps(value) + "\n")
     sys.stdout.flush()
 
+def run_hook(event, payload):
+    subprocess.run([sys.executable, str(hook), "--event", event],
+                   input=json.dumps(payload), text=True, cwd=root,
+                   env=dict(os.environ), check=True, capture_output=True)
+
+def run_turn(request):
+    parameters = request["params"]
+    if parameters.get("threadId") != SESSION:
+        raise RuntimeError("The trial fixture only turns its own session")
+    text = parameters["input"][0]["text"]
+    turn_id = "trial-turn-1"
+    scenario = ""
+    scenario_path = root / "trial-turn-scenario.txt"
+    if scenario_path.exists():
+        scenario = scenario_path.read_text().strip()
+    thread_id = "another-thread" if scenario == "wrong-thread" else SESSION
+    if scenario != "wrong-thread":
+        run_hook("UserPromptSubmit", {"prompt": text, "session_id": SESSION})
+        run_hook("PreToolUse", {"session_id": SESSION, "tool_name": "read_file",
+                                "tool_input": {"path": "product/example.py"}})
+        rollout = root / ".agent-artifacts/trial-rollout.jsonl"
+        rollout.parent.mkdir(mode=0o700, exist_ok=True)
+        lines = [
+            {"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
+             "payload": {"id": SESSION, "cwd": str(root), "model_provider": "openai",
+                         "cli_version": "fixture"}},
+            {"timestamp": "2026-01-01T00:00:01Z", "type": "turn_context",
+             "payload": {"turn_id": turn_id, "root_turn_id": turn_id,
+                         "cwd": str(root), "model": parameters["model"], "effort": "high",
+                         "session_id": SESSION}},
+            {"timestamp": "2026-01-01T00:00:02Z", "type": "response_item",
+             "payload": {"type": "message", "role": "user",
+                         "content": [{"type": "input_text", "text": text}]}},
+            {"timestamp": "2026-01-01T00:00:03Z", "type": "response_item",
+             "payload": {"type": "message", "role": "assistant",
+                         "content": [{"type": "output_text",
+                                      "text": "REVIEW-VERDICT: none\nNo findings."}]}},
+        ]
+        rollout.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        run_hook("Stop", {"session_id": SESSION, "transcript_path": str(rollout)})
+    echo = text if scenario != "altered-echo" else text + " altered"
+    status = "failed" if scenario == "turn-failed" else "completed"
+    user_item = {"type": "userMessage", "id": "trial-user-item",
+                 "content": [{"type": "text", "text": echo, "text_elements": []}]}
+    emit({"method": "turn/started", "params": {"threadId": thread_id,
+          "turn": {"id": turn_id, "status": "inProgress"}}})
+    emit({"id": request["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
+    emit({"method": "item/started", "params": {"threadId": thread_id, "turnId": turn_id,
+          "item": user_item}})
+    emit({"method": "item/completed", "params": {"threadId": thread_id, "turnId": turn_id,
+          "item": user_item}})
+    emit({"method": "item/completed", "params": {"threadId": thread_id, "turnId": turn_id,
+          "item": {"type": "agentMessage", "id": "trial-agent-item",
+                   "text": "REVIEW-VERDICT: none\nNo findings."}}})
+    emit({"method": "turn/completed", "params": {"threadId": thread_id,
+          "turn": {"id": turn_id, "status": status}}})
+
 for line in sys.stdin:
     request = json.loads(line)
     method = request["method"]
     if method == "initialized":
+        continue
+    if method == "turn/start":
+        run_turn(request)
         continue
     if method == "initialize":
         result = {}
@@ -53,7 +120,7 @@ for line in sys.stdin:
                                  "path": None, "turns": []}}
         elif parameters.get("ephemeral") is False:
             result = {"modelProvider": "openai", "model": parameters["model"],
-                      "thread": {"id": "trial-dispatch-offline-session",
+                      "thread": {"id": SESSION,
                                  "modelProvider": "openai", "ephemeral": False,
                                  "path": None, "turns": []}}
         else:
@@ -66,49 +133,6 @@ for line in sys.stdin:
     else:
         raise RuntimeError("unexpected method " + method)
     emit({"id": request["id"], "result": result})
-'''
-
-TRIAL_EXEC_PEER = r'''
-import json
-import os
-from pathlib import Path
-import subprocess
-import sys
-
-SESSION = "__SESSION__"
-root = Path.cwd()
-request = sys.stdin.read()
-hook = root / ".codex/hooks/agent_log_event.py"
-
-def run_hook(event, payload):
-    subprocess.run([sys.executable, str(hook), "--event", event],
-                   input=json.dumps(payload), text=True, cwd=root,
-                   env=dict(os.environ), check=True, capture_output=True)
-
-run_hook("UserPromptSubmit", {"prompt": request, "session_id": SESSION})
-run_hook("PreToolUse", {"session_id": SESSION, "tool_name": "read_file",
-                        "tool_input": {"path": "product/example.py"}})
-rollout = root / ".agent-artifacts/trial-rollout.jsonl"
-rollout.parent.mkdir(mode=0o700, exist_ok=True)
-lines = [
-    {"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
-     "payload": {"id": SESSION, "cwd": str(root), "model_provider": "openai",
-                 "cli_version": "fixture"}},
-    {"timestamp": "2026-01-01T00:00:01Z", "type": "turn_context",
-     "payload": {"turn_id": "trial-turn-1", "root_turn_id": "trial-turn-1",
-                 "cwd": str(root), "model": "gpt-5.6-sol", "effort": "high",
-                 "session_id": SESSION}},
-    {"timestamp": "2026-01-01T00:00:02Z", "type": "response_item",
-     "payload": {"type": "message", "role": "user",
-                 "content": [{"type": "input_text", "text": request}]}},
-    {"timestamp": "2026-01-01T00:00:03Z", "type": "response_item",
-     "payload": {"type": "message", "role": "assistant",
-                 "content": [{"type": "output_text",
-                              "text": "REVIEW-VERDICT: none\nNo findings."}]}},
-]
-rollout.write_text("".join(json.dumps(line) + "\n" for line in lines))
-run_hook("Stop", {"session_id": SESSION, "transcript_path": str(rollout)})
-print("{}")
 '''
 
 
@@ -810,6 +834,18 @@ for line in sys.stdin:
                 self.assertEqual(path.read_bytes(), original_claim)
                 self.assertEqual(fixture.state.read_bytes(), before)
 
+    def test_trial_dispatch_rejects_a_failed_turn(self):
+        trial, state_path, worktree, _ = self.trial_fixture()
+        binary, binary_digest, account, environment, _ = self.install_trial_dispatch_peers(trial)
+        destination = trial.base / "review-turn-failed"
+        (trial.repo / "trial-turn-scenario.txt").write_text("turn-failed\n")
+        result = self.dispatch_trial(trial, state_path, worktree, "review",
+                                     destination, "native-review-1", binary, binary_digest,
+                                     account, environment)
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        process = json.loads((destination / "process.json").read_text())
+        self.assertEqual("failed", process["outcome"])
+
     def test_trial_dispatch_claim_ignores_the_fresh_reviewer_session(self):
         reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "trial_claim_reader")
         controller = load_module(ROOT / "scripts/execution-state-core.py", "trial_claim_control")
@@ -867,6 +903,41 @@ for line in sys.stdin:
                     reader, controller, state,
                     record("sha256:" + "b" * 64, 3, "sha256:" + "d" * 64), third)
                 self.assertNotEqual(path, other_path)
+
+    def standing_dispatch_with_scenario(self, scenario):
+        standing, state_path, worktree, _ = self.standing_dispatch_fixture()
+        binary, binary_digest, account, environment, _ = \
+            self.install_trial_dispatch_peers(standing)
+        destination = standing.base / ("review-" + scenario)
+        (standing.repo / "trial-turn-scenario.txt").write_text(scenario + "\n")
+        result = self.dispatch_standing(standing, state_path, worktree, "review", destination,
+                                        "standing-native-run", binary, binary_digest,
+                                        account, environment)
+        return destination, result
+
+    def test_standing_dispatch_rejects_a_failed_turn(self):
+        # A turn that ends failed is not a completed review even though
+        # the session's hooks ran and wrote their manifest.
+        destination, result = self.standing_dispatch_with_scenario("turn-failed")
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        process = json.loads((destination / "process.json").read_text())
+        self.assertEqual("failed", process["outcome"])
+
+    def test_standing_dispatch_rejects_an_altered_user_message_echo(self):
+        # The user message the server reports for the turn must be the
+        # prepared request byte for byte; an altered echo refuses the
+        # dispatch instead of admitting the run.
+        destination, result = self.standing_dispatch_with_scenario("altered-echo")
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        process = json.loads((destination / "process.json").read_text())
+        self.assertEqual("failed", process["outcome"])
+
+    def test_standing_dispatch_rejects_a_foreign_thread_completion(self):
+        # Lifecycle facts for another thread never complete this run.
+        destination, result = self.standing_dispatch_with_scenario("wrong-thread")
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        process = json.loads((destination / "process.json").read_text())
+        self.assertEqual("failed", process["outcome"])
 
     def test_standing_dispatch_claim_ignores_the_fresh_reviewer_session(self):
         reader = load_module(ROOT / "scripts/project_workflow/parent_authority.py", "standing_claim_reader")
@@ -1709,10 +1780,8 @@ for line in sys.stdin:
             shutil.copy2(ROOT / relative, destination)
         session = "trial-dispatch-offline-session"
         (standing.repo / "trial-app-server.py").write_text(TRIAL_APP_SERVER_PEER)
-        (standing.repo / "trial-exec.py").write_text(
-            TRIAL_EXEC_PEER.replace("__SESSION__", session))
         python = shlex.quote(str(Path(sys.executable).resolve()))
-        for entry, script in (("app-server", "trial-app-server.py"), ("exec", "trial-exec.py")):
+        for entry, script in (("app-server", "trial-app-server.py"),):
             target = shlex.quote(str(standing.repo / script))
             (standing.repo / entry).write_text(f'exec {python} -I -S -B {target} "$@"\n')
         selected = shutil.which("bash", path=os.defpath)
@@ -1915,10 +1984,8 @@ for line in sys.stdin:
             shutil.copy2(ROOT / relative, destination)
         session = "trial-dispatch-offline-session"
         (trial.repo / "trial-app-server.py").write_text(TRIAL_APP_SERVER_PEER)
-        (trial.repo / "trial-exec.py").write_text(
-            TRIAL_EXEC_PEER.replace("__SESSION__", session))
         python = shlex.quote(str(Path(sys.executable).resolve()))
-        for entry, script in (("app-server", "trial-app-server.py"), ("exec", "trial-exec.py")):
+        for entry, script in (("app-server", "trial-app-server.py"),):
             target = shlex.quote(str(trial.repo / script))
             (trial.repo / entry).write_text(f'exec {python} -I -S -B {target} "$@"\n')
         selected = shutil.which("bash", path=os.defpath)
@@ -2021,10 +2088,8 @@ for line in sys.stdin:
             shutil.copy2(ROOT / relative, destination)
         session = "trial-dispatch-offline-session"
         (trial.repo / "trial-app-server.py").write_text(TRIAL_APP_SERVER_PEER)
-        (trial.repo / "trial-exec.py").write_text(
-            TRIAL_EXEC_PEER.replace("__SESSION__", session))
         python = shlex.quote(str(Path(sys.executable).resolve()))
-        for entry, script in (("app-server", "trial-app-server.py"), ("exec", "trial-exec.py")):
+        for entry, script in (("app-server", "trial-app-server.py"),):
             target = shlex.quote(str(trial.repo / script))
             (trial.repo / entry).write_text(f'exec {python} -I -S -B {target} "$@"\n')
         selected = shutil.which("bash", path=os.defpath)
