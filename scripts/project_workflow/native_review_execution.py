@@ -359,8 +359,8 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
             selector.register(stream, selectors.EVENT_READ, name)
         rpc("initialize", {"clientInfo": {"name": "project-native-route-preflight", "version": "1"},
                            "capabilities": {"experimentalApi": True}})
-        session.send({"method": "initialized"})
-        config = session.rpc("config/read", {"includeLayers": False, "cwd": str(root)}).get("config")
+        send({"method": "initialized"})
+        config = rpc("config/read", {"includeLayers": False, "cwd": str(root)}).get("config")
         if not isinstance(config, dict) or config.get("model_provider") not in (None, "openai"):
             raise ExecutionError("the existing native OpenAI route is not established; no override is permitted")
         endpoint = config.get("chatgpt_base_url")
@@ -557,8 +557,8 @@ def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
             selector.register(stream, selectors.EVENT_READ, name)
         session.rpc("initialize", {"clientInfo": {"name": "project-native-trial-session", "version": "1"},
                                    "capabilities": {"experimentalApi": True}})
-        send({"method": "initialized"})
-        config = rpc("config/read", {"includeLayers": False, "cwd": str(root)}).get("config")
+        session.send({"method": "initialized"})
+        config = session.rpc("config/read", {"includeLayers": False, "cwd": str(root)}).get("config")
         if not isinstance(config, dict) or config.get("model_provider") not in (None, "openai"):
             raise ExecutionError("the existing native OpenAI route is not established; no override is permitted")
         endpoint = config.get("chatgpt_base_url")
