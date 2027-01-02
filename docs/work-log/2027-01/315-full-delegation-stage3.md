@@ -1,6 +1,7 @@
 # 定義の組み替え 段階3: 旧制度の状態の確定
 
 - Issue: [#315](https://github.com/rectaris/temp_project/issues/315)
+- PR: [#316](https://github.com/rectaris/temp_project/pull/316)
 - 完了日: 2027-01-02
 - 記録の種別: 通常
 
@@ -69,4 +70,6 @@ parent-worktrees と session-groups にファイルは無い。
   全体実行をこの VM で行わないことは所有者が決めた扱いであり（2027-01-02）、全体の確認は PR の CI に任せる。
 - tests/smoke.sh の全体実行は、parent authority の材料の時点で止まった。
 配置の確認が、この環境のファイルシステム（overlay）では「relevant attachment is stacked or shadowed」と判定するためであり、段階2の PR-S2-1 と PR-S2-3 で記録した実行環境だけの問題と同じである。
-- PR の CI は全件完了し、不合格は無かった（validate-tests 系は、記録だけの変更としてスキップされた）。
+- 確認した版は、先頭 6895f0fa である（この記録への確認結果の追記より前の状態）。
+- PR の CI は、先頭 6895f0fa で全件完了し、不合格は無かった（validate-tests 系は、記録だけの変更としてスキップされた）。
+CI の実行: https://github.com/rectaris/temp_project/actions/runs/53244828023
