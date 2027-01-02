@@ -51,5 +51,22 @@ parent-worktrees と session-groups にファイルは無い。
 
 - check-copier-template.py が合格した。
 - git diff --check が合格した。
-- 全体の確認は PR の CI に任せる。
-この変更は記録だけであり、対象を絞った確認で足りるため、この VM での追加のテスト実行は行っていない。
+- scripts/lint-project-workflow.sh を、この作業ツリーの .venv を有効化して実行した。
+静的な検査の部分は合格した。
+テストファイルの部分は、test-agent-eval.py の時点でスクリプトが止まったため、残りをファイルごとに実行して確認した。
+  - test-agent-eval.py（255件）は、不合格105件とエラー23件とスキップ2件だった。
+  原因はすべて、この VM では bwrap が新しいルートへ proc をマウントできないことであり、段階2の PR-S2-1 から PR-S2-3 で記録した実行環境だけの問題と同じである（件数も一致する）。
+  この変更は記録だけであり、関係するテストは含まない。
+  - test-text-hygiene.py（33件）は1件が不合格だった。
+  core.autocrlf を設定した一時リポジトリでチェックアウトが行末を変換することを確かめるテストであり、この環境の Git のラッパーが一時リポジトリの設定を取り除くため変換が起きなかった。
+  実行環境だけの問題であり、段階2で記録したものと同じである。
+  - test-verify-copier-update.py（96件）は1件が不合格だった。
+  外部の clean filter を止めるテストであり、filter の設定が Git のラッパーに取り除かれるためである。
+  実行環境だけの問題であり、段階2で記録したものと同じである。
+  - それ以外のテストファイル（test-hooks.py、test-human-report.py、test-agent-model-profiles.py、test-copier-migration.py、test-copier-adoption.py、test-referent-contract.py、test-harness-comparison.py（生成形を含む）、test-harness-profiles.py、test-template-feedback.py、test-template-feedback-collection.py、test-development-direction.py、test-release-weight.py、test-stale-record-retirement.py、test-template-feedback-pipeline.py（REQUIRE_COPIER=1））は合格した。
+  - tests/smoke.sh の --harness-profile-preservation（REQUIRE_COPIER=1）は合格した。
+  - 集約テスト（tests/test-validation-tools.py）は、この VM では実行していない。
+  全体実行をこの VM で行わないことは所有者が決めた扱いであり（2027-01-02）、全体の確認は PR の CI に任せる。
+- tests/smoke.sh の全体実行は、parent authority の材料の時点で止まった。
+配置の確認が、この環境のファイルシステム（overlay）では「relevant attachment is stacked or shadowed」と判定するためであり、段階2の PR-S2-1 と PR-S2-3 で記録した実行環境だけの問題と同じである。
+- PR の CI は全件完了し、不合格は無かった（validate-tests 系は、記録だけの変更としてスキップされた）。
