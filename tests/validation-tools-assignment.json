@@ -965,6 +965,7 @@
     {"id": "validation_tools.execution_state_core.StandingDelegatedWriteTest.test_standing_init_refuses_policy_adoption_commit_not_in_history", "seconds": 15.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.StandingDelegatedWriteTest.test_standing_init_refuses_owner_decision_with_unsupported_status", "seconds": 15.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.StandingDelegatedWriteTest.test_standing_init_refuses_owner_decision_missing_status", "seconds": 15.0, "shard": "shard-1"},
+    {"id": "validation_tools.execution_state_core.StandingDelegatedWriteTest.test_standing_init_refuses_same_task_started_in_another_clone", "seconds": 15.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_diagnosis_through_cli_requires_fresh_independent_review", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_diagnosis_through_cli_refuses_pre_validation_review_receipt", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_authority_classifier_and_fixed_scope_digest", "seconds": 1.5, "shard": "shard-2"},
