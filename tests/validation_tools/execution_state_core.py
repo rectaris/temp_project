@@ -9702,20 +9702,30 @@ class StandingDelegatedWriteTest(unittest.TestCase):
         # policy identity to the adopted record, so the start is
         # refused even though the acceptance record names the
         # presented policy's digest exactly.
-        empty_tree = subprocess.run(
-            ["git", "hash-object", "-w", "-t", "tree", "/dev/null"],
-            cwd=self.repo, check=True, stdout=subprocess.PIPE,
-            text=True).stdout.strip()
-        unrelated = subprocess.run(
-            ["git", "commit-tree", empty_tree, "-m", "unrelated adoption"],
-            cwd=self.repo, check=True, stdout=subprocess.PIPE,
-            text=True).stdout.strip()
+        def unrelated_with_controller_tree(control_commit):
+            # An unrelated root commit carrying the control commit's
+            # tree, so the installed controller content at the adoption
+            # commit is valid and only the missing ancestry relation
+            # can refuse the start. An empty tree would also fail the
+            # controller-content check, which would let this test pass
+            # even if ancestry enforcement were removed.
+            tree = subprocess.run(
+                ["git", "rev-parse", f"{control_commit}^{{tree}}"],
+                cwd=self.repo, check=True, stdout=subprocess.PIPE,
+                text=True).stdout.strip()
+            return subprocess.run(
+                ["git", "commit-tree", tree, "-m", "unrelated adoption"],
+                cwd=self.repo, check=True, stdout=subprocess.PIPE,
+                text=True).stdout.strip()
+
         _policy_commit, head, relative = self.prepare_standing_with_adoption(
-            unrelated)
+            unrelated_with_controller_tree)
         refused = self.standing_init("standing-unrelated.state",
                                      "standing-run-unrelated",
                                      relative, head, check=False)
         self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("not based on the accepted predecessor",
+                      refused.stderr)
         self.assertFalse((self.base / "standing-unrelated.state").exists())
 
     def test_standing_init_refuses_owner_decision_with_unsupported_status(self):
