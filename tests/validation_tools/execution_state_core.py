@@ -9606,6 +9606,153 @@ class StandingDelegatedWriteTest(unittest.TestCase):
                                      relative, head, check=False)
         self.assertNotEqual(refused.returncode, 0)
 
+    def prepare_standing_with_adoption(self, adoption_commit):
+        """Like prepare_standing, but the necessity-3 policy carries
+        the given controller adoption commit value (or a callable
+        receiving the control commit and returning the value), so a
+        test can present a policy whose adoption is missing or does
+        not bind to this repository's history."""
+        self.install_control()
+        control = self.commit_all("control")
+        adoption = (adoption_commit(control) if callable(adoption_commit)
+                    else adoption_commit)
+        self.write_policy(self.policy_v3(adoption))
+        policy_commit = self.commit_all("policy v3 custom adoption")
+        policy_digest = digest(self.policy_file.read_bytes())
+        record = self.standing_record(
+            source_head=policy_commit, policy_digest=policy_digest)
+        relative = (f"docs/agent/delegated-write-executions/"
+                    f"{record['work_reference']['issue_number']}-fixture.json")
+        target = self.repo / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("standing acceptance record")
+        self.register_control()
+        return policy_commit, head, relative
+
+    def test_standing_acceptance_refuses_trial_approval_id_field(self):
+        # Stage 2, item 3: the trial scheme's one-shot approval
+        # identity has no place in a schema 10 acceptance record. The
+        # record's admitted shape is exact, so a trial_approval_id
+        # field is refused, and the start right stays the value
+        # derived from the task identity and its revision digest,
+        # never the presented trial approval identity.
+        record = self.standing_record(source_head="a" * 40,
+                                      policy_digest=digest("policy"))
+        candidate = json.loads(json.dumps(record))
+        candidate["trial_approval_id"] = "trial-approval-1"
+        with self.assertRaises(STATE_MODULE.StateError):
+            STATE_MODULE.validate_standing_acceptance(candidate)
+        right = STATE_MODULE.standing_start_right_id(
+            record["task_id"], record["task_revision_digest"])
+        self.assertNotEqual(right, "trial-approval-1")
+        self.assertTrue(right.startswith("standing-"))
+
+    def test_standing_init_refuses_record_with_trial_approval_id(self):
+        # Stage 2, item 3, through the CLI: an acceptance record
+        # carrying the trial approval identity cannot start a
+        # schema 10 execution, creates no state file, and reserves
+        # nothing under the trial approval identity.
+        _policy_commit, head, relative = self.prepare_standing(
+            record_overrides={"trial_approval_id": "trial-approval-1"})
+        refused = self.standing_init("standing-trial-id.state",
+                                     "standing-run-trial-id",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.base / "standing-trial-id.state").exists())
+        with chdir(self.repo):
+            _path, control = STATE_MODULE.control_read_record(self.repo)
+        self.assertNotIn("trial-approval-1", control["reservations"])
+        self.assertNotIn("standing-run-trial-id", control["executions"])
+
+    def test_standing_init_refuses_trial_approval_id_argument(self):
+        # Stage 2, item 3: the standing start command itself has no
+        # entrance for a trial approval identity, so presenting one
+        # is refused before anything starts.
+        _policy_commit, head, relative = self.prepare_standing()
+        refused = self.cli("standing-init",
+                           str(self.base / "standing-trial-arg.state"),
+                           "--run-id", "standing-run-trial-arg",
+                           "--execution-policy",
+                           "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", head,
+                           "--acceptance-record", relative,
+                           "--acceptance-publication-commit", head,
+                           "--source-head", head,
+                           "--trial-approval-id", "trial-approval-1",
+                           check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.base / "standing-trial-arg.state").exists())
+
+    def test_standing_init_refuses_unadopted_policy(self):
+        # Stage 2, item 5: a necessity-3 policy whose controller
+        # adoption commit is still missing has not been adopted, so
+        # presenting it directly to a standing start is refused.
+        _policy_commit, head, relative = self.prepare_standing_with_adoption(None)
+        refused = self.standing_init("standing-unadopted.state",
+                                     "standing-run-unadopted",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("adoption is pending", refused.stderr)
+        self.assertFalse((self.base / "standing-unadopted.state").exists())
+
+    def test_standing_init_refuses_policy_adoption_commit_not_in_history(self):
+        # Stage 2, item 5: a policy whose adoption commit exists but
+        # is not part of this repository's history does not bind the
+        # policy identity to the adopted record, so the start is
+        # refused even though the acceptance record names the
+        # presented policy's digest exactly.
+        def unrelated_with_controller_tree(control_commit):
+            # An unrelated root commit carrying the control commit's
+            # tree, so the installed controller content at the adoption
+            # commit is valid and only the missing ancestry relation
+            # can refuse the start. An empty tree would also fail the
+            # controller-content check, which would let this test pass
+            # even if ancestry enforcement were removed.
+            tree = subprocess.run(
+                ["git", "rev-parse", f"{control_commit}^{{tree}}"],
+                cwd=self.repo, check=True, stdout=subprocess.PIPE,
+                text=True).stdout.strip()
+            return subprocess.run(
+                ["git", "commit-tree", tree, "-m", "unrelated adoption"],
+                cwd=self.repo, check=True, stdout=subprocess.PIPE,
+                text=True).stdout.strip()
+
+        _policy_commit, head, relative = self.prepare_standing_with_adoption(
+            unrelated_with_controller_tree)
+        refused = self.standing_init("standing-unrelated.state",
+                                     "standing-run-unrelated",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("not based on the accepted predecessor",
+                      refused.stderr)
+        self.assertFalse((self.base / "standing-unrelated.state").exists())
+
+    def test_standing_init_refuses_owner_decision_with_unsupported_status(self):
+        # Stage 2, item 5: beyond a pending owner decision, an owner
+        # decision whose status is neither decided nor pending is
+        # another missing-approval shape, and the start is refused.
+        _policy_commit, head, relative = self.prepare_standing(
+            record_overrides={"owner_decisions": [
+                {"kind": "release", "status": "not_decided"}]})
+        refused = self.standing_init("standing-bad-status.state",
+                                     "standing-run-bad-status",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.base / "standing-bad-status.state").exists())
+
+    def test_standing_init_refuses_owner_decision_missing_status(self):
+        # Stage 2, item 5: an owner decision entry that omits its
+        # status altogether does not show a decided approval, and
+        # the start is refused.
+        _policy_commit, head, relative = self.prepare_standing(
+            record_overrides={"owner_decisions": [{"kind": "release"}]})
+        refused = self.standing_init("standing-no-status.state",
+                                     "standing-run-no-status",
+                                     relative, head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.base / "standing-no-status.state").exists())
+
     def test_standing_init_and_record_through_cli(self):
         policy_commit, head, relative = self.prepare_standing()
         # A second task's record, committed after the first, so the
