@@ -953,6 +953,7 @@
     {"id": "validation_tools.worktrees.TaskPublicationTest.test_pre_trial_publication_takes_the_legacy_path_before_the_core_pin", "seconds": 1.5, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_registry_path_is_scoped_to_the_repository", "seconds": 0.61, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_and_record_through_cli", "seconds": 39.597, "shard": "shard-1"},
+    {"id": "validation_tools.execution_state_core.DelegatedWriteTrialTest.test_trial_init_refuses_adopted_necessity3_policy", "seconds": 20.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.StandingDelegatedWriteTest.test_standing_acceptance_validation", "seconds": 1.0, "shard": "shard-2"},
     {"id": "validation_tools.execution_state_core.StandingDelegatedWriteTest.test_standing_init_refuses_necessity2_policy", "seconds": 15.0, "shard": "shard-1"},
     {"id": "validation_tools.execution_state_core.StandingDelegatedWriteTest.test_standing_init_refuses_pending_owner_decision", "seconds": 15.0, "shard": "shard-1"},

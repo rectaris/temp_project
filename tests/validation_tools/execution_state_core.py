@@ -6411,6 +6411,38 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             _record_path, record = STATE_MODULE.control_read_record(self.repo)
         return record["executions"]["trial-run-1"]
 
+    def test_trial_init_refuses_adopted_necessity3_policy(self):
+        # Stage 4: once the standing form is adopted, the trial entry
+        # is closed for new starts. trial-init requires the adopted
+        # necessity-2 policy exactly, so presenting the adopted
+        # necessity-3 policy is refused before any state file is
+        # created and before anything is reserved.
+        self.install_control()
+        control = self.commit_all("control")
+        self.write_policy(self.policy_v3(control))
+        policy_commit = self.commit_all("policy v3")
+        record = self.trial_record(source_head=policy_commit)
+        record_path = self.repo / "docs/agent/delegated-write-trials/999-fixture.json"
+        record_path.parent.mkdir(parents=True)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        head = self.commit_all("acceptance record")
+        self.register_control()
+        refused = self.cli("trial-init", str(self.base / "trial-v3.state"),
+                           "--run-id", "trial-run-v3",
+                           "--execution-policy", "docs/agent/delegation-policy.json",
+                           "--execution-policy-commit", head,
+                           "--acceptance-record",
+                           "docs/agent/delegated-write-trials/999-fixture.json",
+                           "--acceptance-publication-commit", head,
+                           "--source-head", head, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("requires the adopted necessity-2 policy", refused.stderr)
+        self.assertFalse((self.base / "trial-v3.state").exists())
+        with chdir(self.repo):
+            _record_path, control_record = STATE_MODULE.control_read_record(self.repo)
+        self.assertNotIn("trial-run-v3", control_record["executions"])
+        self.assertNotIn("trial-approval-1", control_record["reservations"])
+
     def test_trial_operations_stop_without_control_registration(self):
         self.install_control()
         control = self.commit_all("control")

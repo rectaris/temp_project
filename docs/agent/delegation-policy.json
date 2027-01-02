@@ -1,11 +1,11 @@
 {
-  "schema_version": 2,
-  "policy_version": "necessity-2",
+  "schema_version": 3,
+  "policy_version": "necessity-3",
   "repeat_policy": "necessity",
-  "execution_mode": "parent_direct",
+  "execution_mode": "codex_coordinated",
   "owner_instruction": "旧回数制限は必要ないので新仕様で進めて良い。",
   "owner_source": "https://github.com/rectaris/temp_project/issues/18",
-  "controller_adoption_commit": "c3e9d94dda3fbcaf6c57fd0e861462f0a02154fe",
+  "controller_adoption_commit": "e44e89440b3d0ce4a3812742c721f4fe2a52a7e0",
   "safety": {
     "independent_review": true,
     "mandatory_validation": true,
@@ -21,7 +21,7 @@
   ],
   "unknown_historical_consumption": true,
   "write_delegation": {
-    "state": "trial",
+    "state": "standing",
     "capability": "bounded_implementation",
     "profiles": [
       "fast_scoped_worker",
