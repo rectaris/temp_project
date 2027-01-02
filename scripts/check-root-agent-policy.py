@@ -756,7 +756,7 @@ def check_tier_zero_pair_policy() -> None:
 def check_agent_model_profiles() -> None:
     contracts = {
         ".codex/agents/change_reviewer.toml": (
-            "gpt-5.6-sol",
+            "gpt-6.2-sol",
             "high",
             'name = "change_reviewer"',
         ),

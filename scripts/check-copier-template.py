@@ -197,7 +197,7 @@ def require_spark_named_only_as_retired(relative: str, text: str) -> None:
 
 def require_agent_model_profiles() -> None:
     expected = {
-        "change_reviewer": ("gpt-5.6-sol", "high"),
+        "change_reviewer": ("gpt-6.2-sol", "high"),
         "docs_researcher": ("gpt-5.6-luna", "medium"),
         "evidence_synthesizer": ("gpt-5.6-luna", "xhigh"),
         "fast_scoped_worker": ("gpt-6.1-terra", "medium"),

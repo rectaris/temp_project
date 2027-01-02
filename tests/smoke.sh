@@ -1076,7 +1076,7 @@ test -x "$tmp/typescript/.project-agent-workflow/scripts/manage-task-worktrees.p
 python3 "$tmp/typescript/.project-agent-workflow/scripts/manage-task-worktrees.py" --help >/dev/null
 grep -q 'manage-task-worktrees.py create' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
 grep -q 'remove worktrees or branches' "$tmp/typescript/.project-agent-workflow/docs/agent/SPEC_ORCHESTRATION.md"
-grep -q '^model = "gpt-5.6-sol"$' "$tmp/typescript/.codex/agents/change_reviewer.toml"
+grep -q '^model = "gpt-6.2-sol"$' "$tmp/typescript/.codex/agents/change_reviewer.toml"
 grep -q '^model_reasoning_effort = "high"$' "$tmp/typescript/.codex/agents/change_reviewer.toml"
 grep -q '^model = "gpt-5.6-luna"$' "$tmp/typescript/.codex/agents/docs_researcher.toml"
 grep -q '^model_reasoning_effort = "medium"$' "$tmp/typescript/.codex/agents/docs_researcher.toml"

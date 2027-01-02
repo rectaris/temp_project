@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 PROFILES = {
-    "change_reviewer": ("gpt-5.6-sol", "high"),
+    "change_reviewer": ("gpt-6.2-sol", "high"),
     "docs_researcher": ("gpt-5.6-luna", "medium"),
     "evidence_synthesizer": ("gpt-5.6-luna", "xhigh"),
     "fast_scoped_worker": ("gpt-6.1-terra", "medium"),
