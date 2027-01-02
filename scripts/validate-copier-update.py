@@ -295,9 +295,9 @@ SEEDED_AGENT_PROFILES = {
     "change_reviewer": ("gpt-5.6-sol", "high"),
     "docs_researcher": ("gpt-5.6-luna", "medium"),
     "evidence_synthesizer": ("gpt-5.6-luna", "xhigh"),
-    "fast_scoped_worker": ("gpt-5.6-terra", "medium"),
+    "fast_scoped_worker": ("gpt-6.1-terra", "medium"),
     "repo_explorer": ("gpt-5.6-luna", "low"),
-    "scoped_worker": ("gpt-5.6-terra", "medium"),
+    "scoped_worker": ("gpt-6.1-terra", "medium"),
 }
 # A declared retired model is not a project choice. Its successor may replace
 # it, a declared reasoning effort must survive, and an absent effort may appear

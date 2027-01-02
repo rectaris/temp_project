@@ -5450,6 +5450,87 @@ class DelegatedWriteTrialTest(unittest.TestCase):
                       {"attempt_id": "attempt-1", "reason": "the worker launch failed"},
                       "cancel-started")
 
+    def test_trial_fold_launch_failure_unblocks_closure(self):
+        state = self.make_trial_state()
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""},
+                  "launch-reserve")
+        self.fold(state, "delegated_attempt_started", {"attempt_id": "attempt-1"},
+                  "launch-start")
+        # The launch failure names the started attempt and carries its
+        # reason: a mismatched identity, or the bare identity alone,
+        # records nothing.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_launch_failed",
+                      {"attempt_id": "attempt-other",
+                       "reason": "the profile model is not served"}, "launch-wrong-attempt")
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_launch_failed",
+                      {"attempt_id": "attempt-1"}, "launch-no-reason")
+        # While the started attempt stands, no closure can be recorded.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_closed", {"outcome": "rejected"},
+                      "close-before-launch-failure")
+        self.fold(state, "delegated_attempt_launch_failed",
+                  {"attempt_id": "attempt-1",
+                   "reason": "the profile model is not served"}, "launch-failed")
+        work = state["current_work"]
+        self.assertIsNone(work["open_attempt"])
+        # The reservation stays consumed: the approval it spent is not
+        # returned, and no new initial attempt can be reserved.
+        self.assertEqual(work["reservations"], {"initial": 1, "correction": 0})
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_reserved",
+                      {"attempt_id": "attempt-2", "kind": "initial", "basis_digest": ""},
+                      "reserve-after-launch-failure")
+        # The ordinary rejection closure now records.
+        self.fold(state, "delegated_attempt_closed", {"outcome": "rejected"},
+                  "close-after-launch-failure")
+        self.assertTrue(STATE_MODULE.trial_terminal(state))
+
+    def test_trial_fold_launch_failure_refuses_a_reserved_attempt(self):
+        state = self.make_trial_state()
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""},
+                  "reserved-only-reserve")
+        # A reserved attempt has no start to fail: the reservation
+        # cancellation is its ending, never the launch failure.
+        with self.assertRaises(STATE_MODULE.StateError):
+            self.fold(state, "delegated_attempt_launch_failed",
+                      {"attempt_id": "attempt-1", "reason": "the worker launch failed"},
+                      "launch-fail-reserved")
+
+    def test_trial_fold_correction_launch_failure_drops_candidate(self):
+        state = self.make_trial_state()
+        self.basis = ""
+        self.run_attempt(state, "initial", "attempt-1")
+        closed = self.fold(state, "delegated_attempt_closed", {"outcome": "correction_requested"},
+                           "correction-close")
+        self.fold(state, "delegated_attempt_reserved",
+                  {"attempt_id": "attempt-2", "kind": "correction",
+                   "basis_digest": closed["event_digest"]}, "correction-reserve")
+        self.fold(state, "delegated_attempt_started", {"attempt_id": "attempt-2"},
+                  "correction-start")
+        self.assertIsNotNone(state["current_work"]["candidate"])
+        self.fold(state, "delegated_attempt_launch_failed",
+                  {"attempt_id": "attempt-2",
+                   "reason": "the correction worker launch failed"},
+                  "correction-launch-failed")
+        work = state["current_work"]
+        self.assertIsNone(work["open_attempt"])
+        # The superseded candidate is dropped with its correction: it
+        # cannot be reviewed, validated or applied afterwards.
+        self.assertIsNone(work["candidate"])
+        self.assertIsNone(work["review"])
+        self.assertIsNone(work["validation_handoff"])
+        self.assertFalse(work["ready_to_apply"])
+        # The correction slot stays consumed, so no replacement
+        # correction can be reserved; the trial closes by rejection.
+        self.assertEqual(work["reservations"], {"initial": 1, "correction": 1})
+        self.fold(state, "delegated_attempt_closed", {"outcome": "rejected"},
+                  "correction-close-after-launch-failure")
+        self.assertTrue(STATE_MODULE.trial_terminal(state))
+
     def test_trial_fold_correction_reservation_cancellation_drops_candidate(self):
         state = self.make_trial_state()
         self.basis = ""
@@ -10410,6 +10491,51 @@ class StandingDelegatedWriteTest(unittest.TestCase):
         with chdir(self.repo):
             _path, control = STATE_MODULE.control_read_record(self.repo)
         self.assertTrue(control["reservations"][second_right]["closed"])
+
+    def test_standing_launch_failure_unblocks_closure(self):
+        _policy_commit, head, relative = self.prepare_standing()
+        state_path = str(self.base / "standing-launch.state")
+        self.standing_init("standing-launch.state", "standing-launch-run",
+                           relative, head)
+        serial = 0
+
+        def record_event(kind, evidence, check=True):
+            nonlocal serial
+            serial += 1
+            return self.cli("standing-record", state_path,
+                            "--run-id", "standing-launch-run",
+                            "--event-id", f"launch-event-{serial}",
+                            "--event-type", kind,
+                            "--evidence-file",
+                            self.evidence_file(
+                                f"standing-launch-evidence-{serial}", evidence),
+                            check=check)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial", "basis_digest": ""})
+        record_event("delegated_attempt_started", {"attempt_id": "attempt-1"})
+        # While the started attempt stands, no closure can be recorded,
+        # and the launch failure needs its reason.
+        refused = record_event("delegated_attempt_closed", {"outcome": "rejected"},
+                               check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        refused = record_event("delegated_attempt_launch_failed",
+                               {"attempt_id": "attempt-1"}, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        record_event("delegated_attempt_launch_failed",
+                     {"attempt_id": "attempt-1",
+                      "reason": "the profile model is not served"})
+        record_event("delegated_attempt_closed", {"outcome": "rejected"})
+        start_right = STATE_MODULE.standing_start_right_id(
+            "issue-999-fixture", digest("task-revision-issue-999-fixture"))
+        with chdir(self.repo):
+            _path, control = STATE_MODULE.control_read_record(self.repo)
+        self.assertTrue(control["reservations"][start_right]["closed"])
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.standing_read_state(
+                Path(state_path), json.loads(Path(state_path).read_text()))
+        self.assertIsNone(state["current_work"]["open_attempt"])
+        self.assertIsNotNone(state["current_work"]["closed"])
 
 
 class HistoryReplayTest(unittest.TestCase):

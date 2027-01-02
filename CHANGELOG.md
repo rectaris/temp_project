@@ -2,6 +2,17 @@
 
 ## 未リリース
 
+- 定義の組み替え（全面委任）の段階5の再開始のため、担当定義のモデルと、開始済みの試行を閉じる扱いを直した（Issue #322）。
+  書き込み担当の定義（.codex/agents/fast_scoped_worker.toml と .codex/agents/scoped_worker.toml、template 側の写しを含む）が名指すモデルを、gpt-5.6-terra から gpt-6.1-terra へ変えた。
+  gpt-5.6-terra は現在のアカウントで使えるモデルの一覧に無く、最初の恒常の委任実行（Issue #318）は担当の起動で停止した。
+  その固定値を検査と配布で使う表（profile updater、Copier update validator、template 検査、ルート方針検査、生成物の意味検査、smoke の確認）もあわせて変えた。
+  退役モデル（gpt-5.3-codex-spark）の置き換え先の契約と、分類器の推奨モデルと、native review の経路が名指すモデルは、対象外として変えていない。
+  実行管理の中心（scripts/execution-state-core.py）に、新しい出来事の種類 `delegated_attempt_launch_failed` を足した。
+  「開始済み」の段階で担当の起動そのものが失敗した試行を、理由の文章とともに終わらせ、通常の閉鎖（拒否など）を記録できるようにするためである。
+  試行（schema 9）と恒常（schema 10）の両方の fold へ足し、仕様（docs/agent/SPEC_EXECUTION_STATE.md）へ意味を記録した。
+  予約（開始権）は消費済みのまま戻らない。
+  配布側の固定対象ファイル（Issue #288）には触っていない。
+
 - 定義の組み替え（全面委任）の段階4として、方針の世代を採用した（Issue #317）。
   開発側の方針ファイル（docs/agent/delegation-policy.json）を necessity-3 の形へ切り替えた。
   schema_version は 3、execution_mode は `codex_coordinated`、write_delegation の state は `standing` である。
