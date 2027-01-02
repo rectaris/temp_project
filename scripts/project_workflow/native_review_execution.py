@@ -797,6 +797,254 @@ def _run_native(reader: Any, argv: list[str], *, runtime_fd: int, runtime: dict[
 
 
 
+class _OutputLimit(Exception):
+    """The delegated turn's captured stream exceeded its byte bound."""
+
+
+def _run_delegated_turn(reader: Any, session: Any, *, runtime_fd: int, runtime: dict[str, Any],
+                        directory: Path, claim_digest: str, env: dict[str, str], request: bytes,
+                        model: str, effort: str, cwd: Path,
+                        timeout_seconds: float = 3600) -> dict[str, Any]:
+    """Submit the prepared request as the created session's first turn.
+
+    The turn goes over the same app-server connection that created the
+    thread (see _ReviewSession): the current CLI records a thread's
+    rollout only when its first turn is recorded and refuses to resume
+    a thread that has none, so no second process can take the first
+    turn. The claim was already taken by dispatch before this runs, so
+    a failure here never replays the turn. started.json names the live
+    app-server process, and stdout.jsonl keeps the server's raw JSONL
+    (responses and notifications), exactly the stream whose digest the
+    collection side verifies; the run is admitted as completed only on
+    the protocol facts below, never on the process exit alone.
+    """
+    process = session.process
+    reaped = False
+    reason = None
+    error_type = None
+    output = {"stdout": hashlib.sha256(), "stderr": hashlib.sha256()}
+    sizes = {"stdout": 0, "stderr": 0}
+    limits = {"stdout": STDOUT_MAX_BYTES, "stderr": STDERR_MAX_BYTES}
+    started = time.monotonic()
+    request_text = request.decode("utf-8")
+    request_id = session.allocate_id()
+    facts: dict[str, Any] = {"response": None, "turn_id": None, "turn_started": 0,
+                             "echo": None, "agent_completed": False,
+                             "turn_status": None, "conflict": False, "refused": False}
+
+    def note(value: Any) -> None:
+        if not isinstance(value, dict):
+            facts["conflict"] = True
+            return
+        if "id" in value:
+            # The only admissible id-bearing message is the turn/start
+            # response itself; a server-side request or an unknown
+            # response is a contradiction and fails the run closed.
+            if value.get("id") != request_id or facts["response"] is not None:
+                facts["conflict"] = True
+            elif "error" in value or not isinstance(value.get("result"), dict):
+                facts["refused"] = True
+                facts["response"] = "error"
+            else:
+                turn = value["result"].get("turn")
+                if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
+                    facts["conflict"] = True
+                else:
+                    if facts["turn_id"] is not None and facts["turn_id"] != turn["id"]:
+                        facts["conflict"] = True
+                    facts["turn_id"] = turn["id"]
+                    facts["response"] = "ok"
+            return
+        method = value.get("method")
+        if not isinstance(method, str):
+            facts["conflict"] = True
+            return
+        if method == "error":
+            facts["refused"] = True
+            return
+        if not method.startswith(("turn/", "item/")):
+            return  # Unrelated notifications carry no turn fact.
+        params = value.get("params")
+        if not isinstance(params, dict) or params.get("threadId") != session.thread_id:
+            facts["conflict"] = True
+            return
+        turn_id = params.get("turnId")
+        turn = params.get("turn")
+        if isinstance(turn, dict) and isinstance(turn.get("id"), str):
+            turn_id = turn["id"]
+        if turn_id is not None:
+            if facts["turn_id"] is not None and facts["turn_id"] != turn_id:
+                facts["conflict"] = True
+                return
+            facts["turn_id"] = turn_id
+        if method == "turn/started":
+            facts["turn_started"] += 1
+        elif method in ("item/started", "item/completed"):
+            item = params.get("item")
+            if not isinstance(item, dict):
+                facts["conflict"] = True
+                return
+            if item.get("type") == "userMessage":
+                content = item.get("content")
+                if (not isinstance(content, list) or len(content) != 1
+                        or not isinstance(content[0], dict)
+                        or content[0].get("type") != "text"
+                        or not isinstance(content[0].get("text"), str)):
+                    facts["conflict"] = True
+                    return
+                echo = content[0]["text"]
+                if facts["echo"] is not None and facts["echo"] != echo:
+                    facts["conflict"] = True
+                elif method == "item/completed":
+                    facts["echo"] = echo
+            elif item.get("type") == "agentMessage" and method == "item/completed":
+                facts["agent_completed"] = True
+        elif method == "turn/completed":
+            if not isinstance(turn, dict) or not isinstance(turn.get("status"), str):
+                facts["conflict"] = True
+                return
+            if facts["turn_status"] is not None and facts["turn_status"] != turn["status"]:
+                facts["conflict"] = True
+            facts["turn_status"] = turn["status"]
+
+    def lifecycle_complete() -> bool:
+        return (not facts["conflict"] and not facts["refused"]
+                and facts["response"] == "ok" and facts["turn_started"] == 1
+                and facts["echo"] == request_text and facts["agent_completed"]
+                and facts["turn_status"] == "completed")
+
+    def lifecycle_failed() -> bool:
+        return (facts["conflict"] or facts["refused"]
+                or facts["turn_status"] in ("failed", "interrupted"))
+
+    with ExitStack() as stack:
+        files = {}
+        for key, name in (("stdout", "stdout.jsonl"), ("stderr", "stderr.txt")):
+            fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            files[key] = stack.enter_context(os.fdopen(fd, "wb"))
+        try:
+            if (_runtime_stat(os.fstat(runtime_fd)) != runtime["stat"]
+                    or _runtime_stat(Path(runtime["path"]).stat(follow_symlinks=False)) != runtime["stat"]):
+                raise ExecutionError("authorized executable changed immediately before invocation")
+            if (runtime.get("account_home") is not None
+                    and _account_identity(reader, env["CODEX_HOME"]) != runtime["account_home"]):
+                raise ExecutionError("original configured account-home identity changed before invocation")
+            route = runtime.get("provider_route")
+            if route is not None and _configured_route(
+                    reader, runtime_fd, runtime, env, cwd, route["model_metadata"]) != route:
+                raise ExecutionError("configured provider or subscription account changed before invocation")
+            reader.write_new(directory / "started.json", reader.canonical({
+                "schema_version": 1, "claim_digest": claim_digest, "runtime_digest": reader.digest(reader.canonical(runtime)),
+                "pid": process.pid, "pgid": process.pid, "started_unix_ns": time.time_ns()}))
+            reader.sync_directory(directory)
+            selector = session.selector
+
+            def capture(key: str, chunk: bytes) -> None:
+                room = limits[key] - sizes[key]
+                retained = chunk[:room]
+                files[key].write(retained)
+                output[key].update(retained)
+                sizes[key] += len(retained)
+                if len(chunk) > room:
+                    raise _OutputLimit
+
+            def drain_lines() -> None:
+                while b"\n" in session.buffer:
+                    line, _, remaining = session.buffer.partition(b"\n")
+                    session.buffer[:] = remaining
+                    note(reader.parse_record(bytes(line)))
+
+            # Creation-phase bytes not yet consumed belong to this
+            # stream: capture them before anything new arrives, so the
+            # recorded stream stays continuous with the creation phase.
+            if session.buffer:
+                capture("stdout", bytes(session.buffer))
+                drain_lines()
+            payload = (json.dumps({"id": request_id, "method": "turn/start", "params": {
+                "threadId": session.thread_id,
+                "input": [{"type": "text", "text": request_text, "text_elements": []}],
+                "model": model, "effort": effort}}) + "\n").encode("utf-8")
+            pending = memoryview(payload)
+            os.set_blocking(process.stdin.fileno(), False)
+            selector.register(process.stdin, selectors.EVENT_WRITE, "stdin")
+            deadline = started + timeout_seconds
+            shutdown_deadline = None
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    reason = "timeout"
+                    break
+                if shutdown_deadline is not None and time.monotonic() > shutdown_deadline:
+                    break
+                if not selector.get_map():
+                    exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                    if exited is not None:
+                        break
+                for key, _ in selector.select(min(remaining, 0.1)):
+                    if key.data == "stdin":
+                        try:
+                            count = os.write(key.fileobj.fileno(), pending[:65536])
+                            pending = pending[count:]
+                        except BrokenPipeError:
+                            pending = pending[:0]
+                        if not pending:
+                            selector.unregister(key.fileobj)
+                        continue
+                    chunk = os.read(key.fileobj.fileno(), 65536)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    if key.data == "stdout":
+                        session.buffer.extend(chunk)
+                        capture("stdout", chunk)
+                        drain_lines()
+                    else:
+                        capture("stderr", chunk)
+                if lifecycle_failed():
+                    break
+                if lifecycle_complete() and shutdown_deadline is None:
+                    # The turn's facts are complete: close stdin so the
+                    # server can exit, and give it a bounded grace
+                    # before the group is reaped in the finally below.
+                    try:
+                        selector.unregister(process.stdin)
+                    except (KeyError, ValueError):
+                        pass
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass
+                    shutdown_deadline = time.monotonic() + 30
+        except _OutputLimit:
+            reason = "output_limit"
+        except BaseException as error:
+            reason = "interrupted" if isinstance(error, KeyboardInterrupt) else "supervision_failed"
+            error_type = type(error).__name__
+        finally:
+            if process is not None:
+                # Never reap the leader before signalling its still-owned group.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+                reaped = True
+            for stream in files.values():
+                stream.flush()
+                os.fsync(stream.fileno())
+    if reason is None and (facts["conflict"] or facts["refused"]
+                           or facts["turn_status"] not in (None, "completed")):
+        reason = "failed"
+    status = process.returncode if reaped else None
+    return {"exit_status": status,
+            "outcome": reason or ("completed" if status == 0 and lifecycle_complete() else "failed"),
+            "process_started": True, "error_type": error_type,
+            "stdout_digest": "sha256:" + output["stdout"].hexdigest(),
+            "stderr_digest": "sha256:" + output["stderr"].hexdigest(),
+            "stdout_bytes": sizes["stdout"], "stderr_bytes": sizes["stderr"],
+            "elapsed_seconds": time.monotonic() - started}
+
+
 def _local_python(processes: Any, argv: list[str], root: Path):
     try:
         return processes.capture(
@@ -820,183 +1068,196 @@ def dispatch(args: Any, inputs: Any) -> int:
     local_processes = inputs.shared_module(
         inputs.scripts_directory(), "process_runtime.py", "native_execution_local_processes")
     trial = False
+    session = None
     session_id = None
     with _authorized_runtime(reader, args.native_executable, args.native_executable_digest) as (runtime_fd, runtime):
         runtime["account_home"] = _account_identity(reader, environment["CODEX_HOME"])
-        with inputs.current_inputs(state_path=args.plan_execution_state,
-                                   run_id=args.orchestration_run_id,
-                                   lifecycle_state=args.lifecycle_state,
-                                   purpose=args.purpose) as current:
-            controller, state, _, _, _, purpose = current
-            root = controller.repository_root()
-            standing = state.get("schema_version") == controller.STANDING_SCHEMA_VERSION
-            trial = state.get("schema_version") == controller.TRIAL_SCHEMA_VERSION
-            candidate_worktree = getattr(args, "trial_candidate_worktree", None)
-            if trial:
-                if (purpose not in ("review", "diagnosis") or args.lifecycle_state is not None
-                        or args.before_evidence or args.after_evidence
-                        or args.authoring_input is not None or args.read_guidance
-                        or args.previous_inputs is not None
-                        or args.diagnosis_observations is not None):
-                    raise ExecutionError("delegated-write trial dispatch is the plain review or diagnosis purpose only")
-                if not isinstance(candidate_worktree, str) or not candidate_worktree:
-                    raise ExecutionError("trial dispatch requires the candidate worktree the parent staged")
-            elif standing:
-                if (purpose not in ("review", "diagnosis") or args.lifecycle_state is not None
-                        or args.before_evidence or args.after_evidence
-                        or args.authoring_input is not None or args.read_guidance
-                        or args.previous_inputs is not None
-                        or args.diagnosis_observations is not None):
-                    raise ExecutionError("standing delegated-write dispatch is the plain review or diagnosis purpose only")
-                if not isinstance(candidate_worktree, str) or not candidate_worktree:
-                    raise ExecutionError("standing dispatch requires the candidate worktree the parent staged")
-            else:
-                controller.necessity_task_binding(state["plan_path"], "dispatching parent-owned native evidence")
-            profile, profile_digest = native_profile(reader, root, state["source_head"])
-            if trial or standing:
-                # The delegated receipt's packet covers the reviewer
-                # session digest, so the session is created and its
-                # route and account verified before preparation names
-                # it; the run below resumes this exact session for its
-                # first turn, which is what makes the packet producible
-                # at all.
-                session_id, session_route = _start_review_session(
-                    reader, runtime_fd, runtime, environment, root, profile["model"])
+        try:
+            with inputs.current_inputs(state_path=args.plan_execution_state,
+                                       run_id=args.orchestration_run_id,
+                                       lifecycle_state=args.lifecycle_state,
+                                       purpose=args.purpose) as current:
+                controller, state, _, _, _, purpose = current
+                root = controller.repository_root()
+                standing = state.get("schema_version") == controller.STANDING_SCHEMA_VERSION
+                trial = state.get("schema_version") == controller.TRIAL_SCHEMA_VERSION
+                candidate_worktree = getattr(args, "trial_candidate_worktree", None)
                 if trial:
-                    runtime["trial_route"] = session_route
+                    if (purpose not in ("review", "diagnosis") or args.lifecycle_state is not None
+                            or args.before_evidence or args.after_evidence
+                            or args.authoring_input is not None or args.read_guidance
+                            or args.previous_inputs is not None
+                            or args.diagnosis_observations is not None):
+                        raise ExecutionError("delegated-write trial dispatch is the plain review or diagnosis purpose only")
+                    if not isinstance(candidate_worktree, str) or not candidate_worktree:
+                        raise ExecutionError("trial dispatch requires the candidate worktree the parent staged")
+                elif standing:
+                    if (purpose not in ("review", "diagnosis") or args.lifecycle_state is not None
+                            or args.before_evidence or args.after_evidence
+                            or args.authoring_input is not None or args.read_guidance
+                            or args.previous_inputs is not None
+                            or args.diagnosis_observations is not None):
+                        raise ExecutionError("standing delegated-write dispatch is the plain review or diagnosis purpose only")
+                    if not isinstance(candidate_worktree, str) or not candidate_worktree:
+                        raise ExecutionError("standing dispatch requires the candidate worktree the parent staged")
                 else:
-                    runtime["standing_route"] = session_route
-                prepared = inputs.prepare(state_path=args.plan_execution_state,
-                                          run_id=args.orchestration_run_id,
-                                          lifecycle_state=None, purpose=purpose,
-                                          reviewer_session_digest=controller.digest(session_id),
-                                          candidate_worktree=candidate_worktree)
+                    controller.necessity_task_binding(state["plan_path"], "dispatching parent-owned native evidence")
+                profile, profile_digest = native_profile(reader, root, state["source_head"])
+                if trial or standing:
+                    # The delegated receipt's packet covers the reviewer
+                    # session digest, so the session is created and its
+                    # route and account verified before preparation names
+                    # it; the run below submits this exact request as the
+                    # session's first turn on the same connection, which is
+                    # what makes the packet producible at all, because a
+                    # thread with no recorded turn cannot be resumed by
+                    # another process.
+                    session = _start_review_session(
+                        reader, runtime_fd, runtime, environment, root, profile["model"])
+                    session_id = session.thread_id
+                    if trial:
+                        runtime["trial_route"] = session.route
+                    else:
+                        runtime["standing_route"] = session.route
+                    prepared = inputs.prepare(state_path=args.plan_execution_state,
+                                              run_id=args.orchestration_run_id,
+                                              lifecycle_state=None, purpose=purpose,
+                                              reviewer_session_digest=controller.digest(session_id),
+                                              candidate_worktree=candidate_worktree)
+                else:
+                    prepared = inputs.prepare(state_path=args.plan_execution_state,
+                                              run_id=args.orchestration_run_id,
+                                              lifecycle_state=args.lifecycle_state, purpose=purpose,
+                                              before_evidence=args.before_evidence,
+                                              after_evidence=args.after_evidence,
+                                              authoring_input=args.authoring_input,
+                                              read_guidance=args.read_guidance, previous_inputs=args.previous_inputs,
+                                              diagnosis_observations=args.diagnosis_observations,
+                                              diagnosis_observations_digest=args.diagnosis_observations_digest)
+                prefix = ("Independent read-only native source task. Parent owns all execution, diagnosis, validation, acceptance and publication decisions. "
+                          "Do not execute repository code, tests, scripts, builds, formatters, network calls or extra agents; do not write. "
+                          "Read the admitted plan, required specifications and complete exact scoped diff directly. "
+                          "Do not inspect credentials, runtime configuration, private settings, symlinks, untracked files or raw logs. "
+                          "Automatically loaded governing context remains governing. Named-profile and provider-resolved execution are not inferred.\n\n")
+                request = (prefix + prepared).encode("utf-8")
+                if len(request) > inputs.MAX_REQUEST_BYTES:
+                    raise ExecutionError("native request exceeds its bound; no required source is omitted")
+                packet = packet_from_request(controller, request.decode("utf-8"))
+                expected = trial_binding(controller, state, args.plan_execution_state, packet, purpose) if trial \
+                    else standing_binding(controller, state, args.plan_execution_state, packet, purpose) if standing \
+                    else binding(controller, state, purpose, args.plan_execution_state, args.lifecycle_state, packet)
+                scripts = inputs.scripts_directory()
+                task = "Read-only native route probe only." if purpose == "route" else "Independently inspect the admitted exact native source request; no execution or writes."
+                resolution = _local_python(
+                    local_processes, [str(scripts / "run-read-only-worker.py"), "deep_review",
+                                      "--task", task, "--model", profile["model"], "--task-authorized",
+                                      "--input", state["trial"]["acceptance_path"] if trial
+                                      else state["standing"]["acceptance_path"] if standing
+                                      else state["plan_path"]], root)
+                if resolution.returncode:
+                    raise ExecutionError("existing native capability selection refused")
+                selected = controller.cloud_json(resolution.stdout)
+                if (selected.get("record_type") != "read_only_resolution" or selected.get("backend") != "codex"
+                        or selected.get("process_started") is not False or selected.get("profiles") != ["change_reviewer"]):
+                    raise ExecutionError("existing native capability did not resolve to its unchanged review profile")
+                # The route probe runs for a delegated dispatch as well:
+                # it verifies the route and account again here, and
+                # _run_native re-verifies them immediately before
+                # invocation, exactly as for a plan review. The delegated
+                # session's own route stays recorded separately under
+                # trial_route or standing_route.
+                runtime["provider_route"] = _configured_route(
+                    reader, runtime_fd, runtime, environment, root, profile["model"])
+                request_digest = controller.digest(request)
+                runtime_digest = controller.canonical_digest(runtime)
+                operation = "inference.native_route" if purpose == "route" else "inference.native_review"
+                target = f"codex-native:{profile['model']}:{profile['model_reasoning_effort']}:{args.native_run_id}:packet:{expected['packet_digest']}:payload:{request_digest}:runtime:{runtime_digest}"
+                gate = _local_python(
+                    local_processes, [str(scripts / "check-external-service-policy.py"), "authorize",
+                                      "openai", "read", operation, "--provider-configured", "--task-authorized",
+                                      "--target", target, "--effect", "ordinary"], root)
+                if gate.returncode:
+                    raise ExecutionError("existing ordinary external-effect policy refused")
+                destination = Path(args.evidence_directory)
+                if not destination.is_absolute():
+                    raise ExecutionError("new private evidence directory must be an explicit absolute path")
+                reader.review_evidence_destination(root, destination)
+                destination.mkdir(mode=0o700)
+                reader.write_new(destination / "request.txt", request)
+                reader.write_new(destination / "selection.json", resolution.stdout)
+                reader.write_new(destination / "authorization.json", gate.stdout)
+                record = {"schema_version": 1, **expected, "request_digest": request_digest,
+                          "native_run_id": args.native_run_id, "profile": profile, "profile_digest": profile_digest,
+                          "runtime": runtime, "authorization_target": target,
+                          "preparation_digest": controller.digest(prepared.encode()),
+                          "before_evidence": list(args.before_evidence), "after_evidence": list(args.after_evidence),
+                          "authoring_input": args.authoring_input,
+                          "started_unix_ns": time.time_ns(), "finished_unix_ns": None,
+                          "exit_status": None, "outcome": "not_started", "manifest_path": None,
+                          "named_profile_execution": "not_observed", "provider_resolved_model": "not_observed"}
+                if args.diagnosis_observations is not None:
+                    record["diagnosis_observations"] = args.diagnosis_observations
+                    record["diagnosis_observations_digest"] = args.diagnosis_observations_digest
+                if args.read_guidance:
+                    record.update(read_guidance=True, previous_inputs=args.previous_inputs)
+                if trial:
+                    candidate = state["current_work"]["candidate"]
+                    record["trial"] = {"approval_id": state["trial"]["approval_id"],
+                                       "attempt_id": candidate["attempt_id"],
+                                       "candidate_diff_digest": candidate["diff_digest"],
+                                       "reviewer_session_id": session_id,
+                                       "candidate_worktree": candidate_worktree}
+                    if purpose == "diagnosis":
+                        # Fix the diagnosis binding into the dispatch
+                        # record: collection recomputes the claim key
+                        # from these saved values alone and never
+                        # re-selects a basis from the later state.
+                        record["trial"]["diagnosis"] = trial_diagnosis_link(state)
+                if standing:
+                    candidate = state["current_work"]["candidate"]
+                    record["standing"] = {"start_right_id": state["standing"]["start_right_id"],
+                                          "attempt_id": candidate["attempt_id"],
+                                          "candidate_diff_digest": candidate["diff_digest"],
+                                          "reviewer_session_id": session_id,
+                                          "candidate_worktree": candidate_worktree}
+                    if purpose == "diagnosis":
+                        # Fix the diagnosis binding into the dispatch
+                        # record, exactly as for a trial: collection
+                        # recomputes the claim key from these saved values
+                        # alone and never re-selects a basis from the later
+                        # state.
+                        record["standing"]["diagnosis"] = standing_diagnosis_link(controller, state)
+                claim_path, claim_digest, run_directory = _claim_dispatch(reader, controller, state, record, destination)
+                record.update(claim_path=str(claim_path), claim_digest=claim_digest)
+            if session is not None:
+                # Submit the request as the created session's first turn
+                # on the connection that created it: the thread already
+                # carries the read-only sandbox, and the model and effort
+                # are restated for the turn. No separate process resumes
+                # the session; the current CLI refuses to resume a thread
+                # that has no recorded turn.
+                record.update(_run_delegated_turn(reader, session,
+                                                  runtime_fd=runtime_fd, runtime=runtime, directory=destination,
+                                                  claim_digest=claim_digest, env=environment, request=request,
+                                                  model=profile["model"],
+                                                  effort=profile["model_reasoning_effort"], cwd=root))
             else:
-                prepared = inputs.prepare(state_path=args.plan_execution_state,
-                                          run_id=args.orchestration_run_id,
-                                          lifecycle_state=args.lifecycle_state, purpose=purpose,
-                                          before_evidence=args.before_evidence,
-                                          after_evidence=args.after_evidence,
-                                          authoring_input=args.authoring_input,
-                                          read_guidance=args.read_guidance, previous_inputs=args.previous_inputs,
-                                          diagnosis_observations=args.diagnosis_observations,
-                                          diagnosis_observations_digest=args.diagnosis_observations_digest)
-            prefix = ("Independent read-only native source task. Parent owns all execution, diagnosis, validation, acceptance and publication decisions. "
-                      "Do not execute repository code, tests, scripts, builds, formatters, network calls or extra agents; do not write. "
-                      "Read the admitted plan, required specifications and complete exact scoped diff directly. "
-                      "Do not inspect credentials, runtime configuration, private settings, symlinks, untracked files or raw logs. "
-                      "Automatically loaded governing context remains governing. Named-profile and provider-resolved execution are not inferred.\n\n")
-            request = (prefix + prepared).encode("utf-8")
-            if len(request) > inputs.MAX_REQUEST_BYTES:
-                raise ExecutionError("native request exceeds its bound; no required source is omitted")
-            packet = packet_from_request(controller, request.decode("utf-8"))
-            expected = trial_binding(controller, state, args.plan_execution_state, packet, purpose) if trial \
-                else standing_binding(controller, state, args.plan_execution_state, packet, purpose) if standing \
-                else binding(controller, state, purpose, args.plan_execution_state, args.lifecycle_state, packet)
-            scripts = inputs.scripts_directory()
-            task = "Read-only native route probe only." if purpose == "route" else "Independently inspect the admitted exact native source request; no execution or writes."
-            resolution = _local_python(
-                local_processes, [str(scripts / "run-read-only-worker.py"), "deep_review",
-                                  "--task", task, "--model", profile["model"], "--task-authorized",
-                                  "--input", state["trial"]["acceptance_path"] if trial
-                                  else state["standing"]["acceptance_path"] if standing
-                                  else state["plan_path"]], root)
-            if resolution.returncode:
-                raise ExecutionError("existing native capability selection refused")
-            selected = controller.cloud_json(resolution.stdout)
-            if (selected.get("record_type") != "read_only_resolution" or selected.get("backend") != "codex"
-                    or selected.get("process_started") is not False or selected.get("profiles") != ["change_reviewer"]):
-                raise ExecutionError("existing native capability did not resolve to its unchanged review profile")
-            # The route probe runs for a delegated dispatch as well:
-            # it verifies the route and account again here, and
-            # _run_native re-verifies them immediately before
-            # invocation, exactly as for a plan review. The delegated
-            # session's own route stays recorded separately under
-            # trial_route or standing_route.
-            runtime["provider_route"] = _configured_route(
-                reader, runtime_fd, runtime, environment, root, profile["model"])
-            request_digest = controller.digest(request)
-            runtime_digest = controller.canonical_digest(runtime)
-            operation = "inference.native_route" if purpose == "route" else "inference.native_review"
-            target = f"codex-native:{profile['model']}:{profile['model_reasoning_effort']}:{args.native_run_id}:packet:{expected['packet_digest']}:payload:{request_digest}:runtime:{runtime_digest}"
-            gate = _local_python(
-                local_processes, [str(scripts / "check-external-service-policy.py"), "authorize",
-                                  "openai", "read", operation, "--provider-configured", "--task-authorized",
-                                  "--target", target, "--effect", "ordinary"], root)
-            if gate.returncode:
-                raise ExecutionError("existing ordinary external-effect policy refused")
-            destination = Path(args.evidence_directory)
-            if not destination.is_absolute():
-                raise ExecutionError("new private evidence directory must be an explicit absolute path")
-            reader.review_evidence_destination(root, destination)
-            destination.mkdir(mode=0o700)
-            reader.write_new(destination / "request.txt", request)
-            reader.write_new(destination / "selection.json", resolution.stdout)
-            reader.write_new(destination / "authorization.json", gate.stdout)
-            record = {"schema_version": 1, **expected, "request_digest": request_digest,
-                      "native_run_id": args.native_run_id, "profile": profile, "profile_digest": profile_digest,
-                      "runtime": runtime, "authorization_target": target,
-                      "preparation_digest": controller.digest(prepared.encode()),
-                      "before_evidence": list(args.before_evidence), "after_evidence": list(args.after_evidence),
-                      "authoring_input": args.authoring_input,
-                      "started_unix_ns": time.time_ns(), "finished_unix_ns": None,
-                      "exit_status": None, "outcome": "not_started", "manifest_path": None,
-                      "named_profile_execution": "not_observed", "provider_resolved_model": "not_observed"}
-            if args.diagnosis_observations is not None:
-                record["diagnosis_observations"] = args.diagnosis_observations
-                record["diagnosis_observations_digest"] = args.diagnosis_observations_digest
-            if args.read_guidance:
-                record.update(read_guidance=True, previous_inputs=args.previous_inputs)
-            if trial:
-                candidate = state["current_work"]["candidate"]
-                record["trial"] = {"approval_id": state["trial"]["approval_id"],
-                                   "attempt_id": candidate["attempt_id"],
-                                   "candidate_diff_digest": candidate["diff_digest"],
-                                   "reviewer_session_id": session_id,
-                                   "candidate_worktree": candidate_worktree}
-                if purpose == "diagnosis":
-                    # Fix the diagnosis binding into the dispatch
-                    # record: collection recomputes the claim key
-                    # from these saved values alone and never
-                    # re-selects a basis from the later state.
-                    record["trial"]["diagnosis"] = trial_diagnosis_link(state)
-            if standing:
-                candidate = state["current_work"]["candidate"]
-                record["standing"] = {"start_right_id": state["standing"]["start_right_id"],
-                                      "attempt_id": candidate["attempt_id"],
-                                      "candidate_diff_digest": candidate["diff_digest"],
-                                      "reviewer_session_id": session_id,
-                                      "candidate_worktree": candidate_worktree}
-                if purpose == "diagnosis":
-                    # Fix the diagnosis binding into the dispatch
-                    # record, exactly as for a trial: collection
-                    # recomputes the claim key from these saved values
-                    # alone and never re-selects a basis from the later
-                    # state.
-                    record["standing"]["diagnosis"] = standing_diagnosis_link(controller, state)
-            claim_path, claim_digest, run_directory = _claim_dispatch(reader, controller, state, record, destination)
-            record.update(claim_path=str(claim_path), claim_digest=claim_digest)
-        if trial or standing:
-            # Resume the session created above: its first turn is this
-            # request, the thread already carries the read-only sandbox,
-            # and the model and effort are restated for the turn.
-            argv = [runtime["path"], "exec", "resume", session_id, "--model", profile["model"],
-                    "-c", "model_reasoning_effort=" + json.dumps(profile["model_reasoning_effort"]),
-                    "--json", "-"]
-        else:
-            argv = [runtime["path"], "exec", "--sandbox", profile["sandbox_mode"],
-                    "--model", profile["model"], "-c",
-                    "model_reasoning_effort=" + json.dumps(profile["model_reasoning_effort"]),
-                    "--json", "--cd", str(root), "-"]
-        record.update(_run_native(reader, argv,
-                                  runtime_fd=runtime_fd, runtime=runtime, directory=destination,
-                                  claim_digest=claim_digest, env=environment, payload=request, cwd=root))
-        record["finished_unix_ns"] = time.time_ns()
-        manifest = run_directory / "manifest.json"
-        if manifest.is_file() and not manifest.is_symlink():
-            record["manifest_path"] = str(manifest)
-        reader.write_new(destination / "process.json", reader.canonical(record))
-        reader.sync_directory(destination)
+                argv = [runtime["path"], "exec", "--sandbox", profile["sandbox_mode"],
+                        "--model", profile["model"], "-c",
+                        "model_reasoning_effort=" + json.dumps(profile["model_reasoning_effort"]),
+                        "--json", "--cd", str(root), "-"]
+                record.update(_run_native(reader, argv,
+                                          runtime_fd=runtime_fd, runtime=runtime, directory=destination,
+                                          claim_digest=claim_digest, env=environment, payload=request, cwd=root))
+            record["finished_unix_ns"] = time.time_ns()
+            manifest = run_directory / "manifest.json"
+            if manifest.is_file() and not manifest.is_symlink():
+                record["manifest_path"] = str(manifest)
+            reader.write_new(destination / "process.json", reader.canonical(record))
+            reader.sync_directory(destination)
+        finally:
+            if session is not None:
+                session.close()
     print(json.dumps({"purpose": purpose, "outcome": record["outcome"], "native_exit_status": record["exit_status"],
                       "evidence_directory": str(destination), "manifest_path": record["manifest_path"],
                       "receipt_admitted": False, "diagnosis_confirmed": False, "product_accepted": False}, sort_keys=True))
