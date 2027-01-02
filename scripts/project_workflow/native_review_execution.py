@@ -371,7 +371,7 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
         providers = config.get("model_providers") or {}
         if not isinstance(providers, dict) or providers.get("openai"):
             raise ExecutionError("a custom provider definition needs separate route evidence; no override is permitted")
-        resolved = session.rpc("thread/start", {"cwd": str(root), "ephemeral": True, "model": model,
+        resolved = rpc("thread/start", {"cwd": str(root), "ephemeral": True, "model": model,
                                         "allowProviderModelFallback": False, "sandbox": "read-only"})
         thread = resolved.get("thread", {})
         if (resolved.get("modelProvider") != "openai" or resolved.get("model") != model
@@ -569,7 +569,7 @@ def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
         providers = config.get("model_providers") or {}
         if not isinstance(providers, dict) or providers.get("openai"):
             raise ExecutionError("a custom provider definition needs separate route evidence; no override is permitted")
-        resolved = rpc("thread/start", {"cwd": str(root), "ephemeral": False, "model": model,
+        resolved = session.rpc("thread/start", {"cwd": str(root), "ephemeral": False, "model": model,
                                         "allowProviderModelFallback": False, "sandbox": "read-only"})
         thread = resolved.get("thread", {})
         thread_id = thread.get("id")
