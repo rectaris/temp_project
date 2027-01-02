@@ -2,6 +2,14 @@
 
 ## 未リリース
 
+- 定義の組み替え（全面委任）の段階5の再開始のため、コントローラを再採用した（Issue #332）。
+  方針ファイル（docs/agent/delegation-policy.json）の controller_adoption_commit を、e7a1899de41486a5b0f354b3d793580e1483a36b から e1f514df669ae0197d255c5235db86bd9a0e483c（PR #331 のマージコミット）へ進めた。
+  PR #331 が独立レビューの振り分け（scripts/project_workflow/native_review_execution.py）を変えたため、現在の main の native の依存が前回の再採用（Issue #326）の採用コミットの内容と一致せず、最初の恒常の委任実行（Issue #318）の開始し直しが開始の確認で拒否されることへの対処である。
+  世代（necessity-3）と許可範囲と safety は変えていない。
+  仕様（docs/agent/SPEC_EXECUTION_STATE.md）が定めるとおり、同じ世代と同じ許可範囲のまま後のコントローラコミットを再採用する変更であり、制度としての承認は引き継がれる。
+  仕様の standing の節が名指す採用コミットも、同じ値へそろえた。
+  配布側の固定対象ファイル（Issue #288）には触っていない。
+
 - 定義の組み替え（全面委任）の段階5の再開始のため、独立レビューの振り分けの経路へ恒常（schema 10）の受け付けを実装した（Issue #330）。
   振り分けと収集（scripts/project_workflow/native_review_execution.py）が恒常を明示的に拒否していたため、最初の恒常の委任実行（Issue #318）は候補の受け取りまで進んだ後に、親の独立レビューの段階で停止した。
   試行（schema 9）の分岐と対称な恒常の分岐を、振り分けと収集へ足した。
