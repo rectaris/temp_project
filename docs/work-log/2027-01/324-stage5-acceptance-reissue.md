@@ -47,10 +47,25 @@
     - 新しい開始権が、中心の standing_start_right_id で導いた値と一致した。
     - source_head（7f70e34e）が現在の main の先頭であることを確かめた。
   - python3 scripts/check-copier-template.py と git diff --check は合格した。
-- lint と smoke と集約テストは、この PR では実行していない。
-  変更は受け入れ記録（データ）だけであり、プログラムの動きは変わらないためである。
-  全体の確認は PR の CI に任せる。
-- 確認した版は、先頭 dafa4989 である（この記録の追加より前の状態）。
+- scripts/lint-project-workflow.sh（.venv）を実行した。
+  当初は、変更が受け入れ記録（データ）だけであることを理由に lint と smoke を省いたが、完了前に両方を実行することがリポジトリの決まり（AGENTS.md）であり、データだけの変更への免除は無いため、[PR #325](https://github.com/rectaris/temp_project/pull/325) のレビュー指摘を受けて実行し直した。
+  - 静的な検査の部分は合格した。
+    あわせて --static-only を CI=1 で実行し、全件合格した（workflow package lint passed）。
+    この複製の core.hooksPath が /dev/null であるため、通常の実行では最後のフック有効化の検出（ローカルの早いフィードバック層であり、強制の境界ではない）だけが残る。
+  - test-agent-eval.py より前のテストファイルは合格した。
+  - test-agent-eval.py は255件中、不合格105件とエラー23件とスキップ2件だった。
+    原因は bwrap が新しいルートへ proc をマウントできないことであり、段階2から段階5の完了記録に残した、この VM の実行環境だけの問題と同じである（件数も一致する）。
+  - 残りのテストファイルはファイルごとに実行した。
+    - 合格: test-template-feedback.py（33件）、test-template-feedback-collection.py（35件）、test-development-direction.py（31件）、test-release-weight.py（8件）、test-stale-record-retirement.py（59件）、test-template-feedback-pipeline.py（REQUIRE_COPIER=1）。
+    - test-text-hygiene.py は33件中1件が不合格、test-verify-copier-update.py は96件中1件が不合格だった。
+      いずれも Git のラッパー（hatch-git）が一時リポジトリの設定を取り除く、実行環境だけの問題であり、従来と同じである。
+  - 集約テスト（tests/test-validation-tools.py）の全体実行は、この VM では行っていない。
+    全体実行をこの VM で行わないことは所有者が決めた扱いであり（2027-01-02）、全体の確認は PR の CI に任せる。
+- tests/smoke.sh を実行した。
+  - --harness-profile-preservation（REQUIRE_COPIER=1）は合格した。
+  - 全体実行は、parent authority の材料の時点で、配置の確認がこの環境のファイルシステム（overlay）と合わずに止まった（「relevant attachment is stacked or shadowed」）。
+    段階2から段階5で記録した実行環境だけの問題と同じである。
+- 確認した版は、先頭 311e8fd7 である（この確認の結果の書き直しより前の状態）。
 
 ## 影響と、問題が起きたときに戻す方法
 
