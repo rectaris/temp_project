@@ -2,6 +2,14 @@
 
 ## 未リリース
 
+- 定義の組み替え（全面委任）の段階5の再開始のため、コントローラを再採用した（Issue #326）。
+  方針ファイル（docs/agent/delegation-policy.json）の controller_adoption_commit を、e44e89440b3d0ce4a3812742c721f4fe2a52a7e0 から e7a1899de41486a5b0f354b3d793580e1483a36b（PR #325 のマージコミット）へ進めた。
+  段階4の採用（Issue #317）の後に PR #323 が実行管理の中心（scripts/execution-state-core.py）を変えたため、現在の main の中心コードが採用コミットの内容と一致せず、最初の恒常の委任実行（Issue #318）の再開始が開始の確認で拒否されたことへの対処である。
+  世代（necessity-3）と許可範囲と safety は変えていない。
+  仕様（docs/agent/SPEC_EXECUTION_STATE.md）が定めるとおり、同じ世代と同じ許可範囲のまま後のコントローラコミットを再採用する変更であり、制度としての承認は引き継がれる。
+  仕様の standing の節が名指す採用コミットも、同じ値へそろえた。
+  配布側の固定対象ファイル（Issue #288）には触っていない。
+
 - 定義の組み替え（全面委任）の段階5の再開始のため、担当定義のモデルと、開始済みの試行を閉じる扱いを直した（Issue #322）。
   書き込み担当の定義（.codex/agents/fast_scoped_worker.toml と .codex/agents/scoped_worker.toml、template 側の写しを含む）が名指すモデルを、gpt-5.6-terra から gpt-6.1-terra へ変えた。
   gpt-5.6-terra は現在のアカウントで使えるモデルの一覧に無く、最初の恒常の委任実行（Issue #318）は担当の起動で停止した。

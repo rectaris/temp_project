@@ -5,7 +5,7 @@
   "execution_mode": "codex_coordinated",
   "owner_instruction": "旧回数制限は必要ないので新仕様で進めて良い。",
   "owner_source": "https://github.com/rectaris/temp_project/issues/18",
-  "controller_adoption_commit": "e44e89440b3d0ce4a3812742c721f4fe2a52a7e0",
+  "controller_adoption_commit": "e7a1899de41486a5b0f354b3d793580e1483a36b",
   "safety": {
     "independent_review": true,
     "mandatory_validation": true,
