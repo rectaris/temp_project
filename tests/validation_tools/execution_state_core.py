@@ -9325,6 +9325,68 @@ class DelegatedWriteTrialTest(unittest.TestCase):
             with self.assertRaises(STATE_MODULE.StateError):
                 STATE_MODULE.trial_recover_reservation(recover, root=self.repo)
 
+    def test_trial_handoff_refuses_attestation_for_a_different_candidate(self):
+        # Stage 2, item 9, trial side: a handoff whose attestation
+        # honestly reports validation of a different diff than the
+        # received candidate's is refused. The attestation must bind
+        # the current candidate, so validation performed on another
+        # target records nothing for this one.
+        info = self.start_cli_trial()
+        state_path = info["state_path"]
+        self.record_cli_event(state_path, "delegated_attempt_reserved",
+                              {"attempt_id": "attempt-1", "kind": "initial",
+                               "basis_digest": ""}, "mismatch-event-1")
+        self.record_cli_event(state_path, "delegated_attempt_started",
+                              {"attempt_id": "attempt-1"}, "mismatch-event-2")
+        self.record_cli_event(state_path, "delegated_worker_finished",
+                              {"attempt_id": "attempt-1",
+                               "completion_digest": digest("completion")},
+                              "mismatch-event-3")
+        candidate_digest = digest("candidate-diff")
+        self.record_cli_event(state_path, "candidate_received",
+                              {"attempt_id": "attempt-1",
+                               "paths": ["product/example.py"],
+                               "diff_digest": candidate_digest,
+                               "result_state_digest": digest("result")},
+                              "mismatch-event-4")
+        receipt_path, manifest_path, review_evidence = (
+            self.trial_review_artifacts(
+                "trial-run-1", "trial-approval-1", "attempt-1",
+                candidate_digest))
+        reviewed = self.cli(
+            "trial-record", state_path, "--run-id", "trial-run-1",
+            "--event-id", "mismatch-event-5", "--event-type", "parent_review",
+            "--evidence-file",
+            self.evidence_file("mismatch-event-5", review_evidence),
+            "--review-receipt", receipt_path,
+            "--review-resource-manifest", manifest_path, check=False)
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        other_handoff = {
+            "handoff_id": "handoff-1", "runner": "vps-fixture",
+            "diff_digest": digest("other-diff"), "base_head": info["head"],
+            "preflight_passed": True,
+            "commands": [{"command": name, "exit_code": 0,
+                          "output_digest": digest(name)}
+                         for name in ("focused-check", "authoritative-check")],
+            "failure_classification": "none",
+            "attestation_digest": digest("attestation")}
+        attestation_path = self.trial_handoff_attestation(
+            "trial-run-1", "trial-approval-1", other_handoff)
+        refused = self.cli(
+            "trial-record", state_path, "--run-id", "trial-run-1",
+            "--event-id", "mismatch-event-6",
+            "--event-type", "validation_handoff_recorded",
+            "--evidence-file",
+            self.evidence_file("mismatch-event-6", other_handoff),
+            "--handoff-attestation", attestation_path, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("does not bind the current candidate", refused.stderr)
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.trial_read_state(
+                Path(state_path), stored, root=self.repo)
+        self.assertIsNone(state["current_work"]["validation_handoff"])
+
 
 class StandingDelegatedWriteTest(unittest.TestCase):
     """Schema 10 (standing delegated write) coverage: the acceptance
@@ -10027,6 +10089,155 @@ class StandingDelegatedWriteTest(unittest.TestCase):
                                {"commit": accepted_commit}, check=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("paths differ", refused.stderr)
+
+    def test_standing_handoff_refuses_attestation_for_a_different_candidate(self):
+        # Stage 2, item 9, standing side: a handoff whose
+        # attestation honestly reports validation of a different
+        # diff than the received candidate's is refused. The
+        # attestation must bind the current candidate, so validation
+        # performed on another target records nothing for this one.
+        _policy_commit, head, relative = self.prepare_standing()
+        state_path = str(self.base / "standing-mismatch.state")
+        self.standing_init("standing-mismatch.state",
+                           "standing-run-mismatch", relative, head)
+        serial = 0
+
+        def record_event(kind, evidence, *extra, check=True):
+            nonlocal serial
+            serial += 1
+            return self.cli(
+                "standing-record", state_path,
+                "--run-id", "standing-run-mismatch",
+                "--event-id", f"mismatch-event-{serial}",
+                "--event-type", kind,
+                "--evidence-file",
+                self.evidence_file(f"standing-mismatch-{serial}", evidence),
+                *extra, check=check)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial",
+                      "basis_digest": ""})
+        record_event("delegated_attempt_started",
+                     {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1",
+                      "completion_digest": digest("completion")})
+        candidate_digest = digest("candidate-diff")
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1",
+                      "paths": ["product/example.py"],
+                      "diff_digest": candidate_digest,
+                      "result_state_digest": digest("result")})
+        receipt_path, manifest_path, review_evidence = (
+            self.standing_review_artifacts(
+                "standing-run-mismatch", "attempt-1", candidate_digest))
+        record_event("parent_review", review_evidence,
+                     "--review-receipt", receipt_path,
+                     "--review-resource-manifest", manifest_path)
+        other_handoff = {
+            "handoff_id": "handoff-1", "runner": "vps-fixture",
+            "diff_digest": digest("other-diff"), "base_head": head,
+            "preflight_passed": True,
+            "commands": [{"command": name, "exit_code": 0,
+                          "output_digest": digest(name)}
+                         for name in ("focused-check", "authoritative-check")],
+            "failure_classification": "none",
+            "attestation_digest": digest("attestation")}
+        attestation_path = self.standing_handoff_attestation(
+            "standing-run-mismatch", other_handoff)
+        refused = record_event("validation_handoff_recorded", other_handoff,
+                               "--handoff-attestation", attestation_path,
+                               check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("does not bind the current candidate", refused.stderr)
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.standing_read_state(
+                Path(state_path), stored)
+        self.assertIsNone(state["current_work"]["validation_handoff"])
+
+    def test_standing_handoff_refuses_ci_results_as_validation(self):
+        # Stage 2, item 10, standing side: CI results cannot stand
+        # in for the mandatory validation. Presenting the handoff
+        # evidence without the actual approved-route attestation
+        # records nothing, and an attestation whose reported results
+        # are CI jobs instead of the admitted validation commands is
+        # refused as well: the handoff must record the record's own
+        # validation, run through the approved route.
+        _policy_commit, head, relative = self.prepare_standing()
+        state_path = str(self.base / "standing-ci.state")
+        self.standing_init("standing-ci.state", "standing-run-ci",
+                           relative, head)
+        serial = 0
+
+        def record_event(kind, evidence, *extra, check=True):
+            nonlocal serial
+            serial += 1
+            return self.cli(
+                "standing-record", state_path, "--run-id", "standing-run-ci",
+                "--event-id", f"ci-event-{serial}", "--event-type", kind,
+                "--evidence-file",
+                self.evidence_file(f"standing-ci-{serial}", evidence),
+                *extra, check=check)
+
+        record_event("delegated_attempt_reserved",
+                     {"attempt_id": "attempt-1", "kind": "initial",
+                      "basis_digest": ""})
+        record_event("delegated_attempt_started",
+                     {"attempt_id": "attempt-1"})
+        record_event("delegated_worker_finished",
+                     {"attempt_id": "attempt-1",
+                      "completion_digest": digest("completion")})
+        candidate_digest = digest("candidate-diff")
+        record_event("candidate_received",
+                     {"attempt_id": "attempt-1",
+                      "paths": ["product/example.py"],
+                      "diff_digest": candidate_digest,
+                      "result_state_digest": digest("result")})
+        receipt_path, manifest_path, review_evidence = (
+            self.standing_review_artifacts(
+                "standing-run-ci", "attempt-1", candidate_digest))
+        record_event("parent_review", review_evidence,
+                     "--review-receipt", receipt_path,
+                     "--review-resource-manifest", manifest_path)
+        # Declared results alone, with no attestation document from
+        # the approved route, record nothing.
+        declared = {
+            "handoff_id": "handoff-1", "runner": "vps-fixture",
+            "diff_digest": candidate_digest, "base_head": head,
+            "preflight_passed": True,
+            "commands": [{"command": name, "exit_code": 0,
+                          "output_digest": digest(name)}
+                         for name in ("focused-check", "authoritative-check")],
+            "failure_classification": "none",
+            "attestation_digest": digest("attestation")}
+        refused = record_event("validation_handoff_recorded", declared,
+                               check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("approved-route attestation", refused.stderr)
+        # An attestation whose results are CI jobs does not record
+        # the admitted validation either.
+        ci_handoff = {
+            "handoff_id": "handoff-2", "runner": "github-actions",
+            "diff_digest": candidate_digest, "base_head": head,
+            "preflight_passed": True,
+            "commands": [{"command": name, "exit_code": 0,
+                          "output_digest": digest(name)}
+                         for name in ("ci-gate", "validate-tests-tools")],
+            "failure_classification": "none",
+            "attestation_digest": digest("attestation")}
+        ci_attestation = self.standing_handoff_attestation(
+            "standing-run-ci", ci_handoff)
+        refused = record_event("validation_handoff_recorded", ci_handoff,
+                               "--handoff-attestation", ci_attestation,
+                               check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("not the admitted validation prefix", refused.stderr)
+        stored = json.loads(Path(state_path).read_text())
+        with chdir(self.repo):
+            state, _evidence = STATE_MODULE.standing_read_state(
+                Path(state_path), stored)
+        self.assertIsNone(state["current_work"]["validation_handoff"])
 
     def test_standing_init_and_record_through_cli(self):
         policy_commit, head, relative = self.prepare_standing()
