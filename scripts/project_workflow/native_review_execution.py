@@ -359,8 +359,8 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
             selector.register(stream, selectors.EVENT_READ, name)
         rpc("initialize", {"clientInfo": {"name": "project-native-route-preflight", "version": "1"},
                            "capabilities": {"experimentalApi": True}})
-        send({"method": "initialized"})
-        config = rpc("config/read", {"includeLayers": False, "cwd": str(root)}).get("config")
+        session.send({"method": "initialized"})
+        config = session.rpc("config/read", {"includeLayers": False, "cwd": str(root)}).get("config")
         if not isinstance(config, dict) or config.get("model_provider") not in (None, "openai"):
             raise ExecutionError("the existing native OpenAI route is not established; no override is permitted")
         endpoint = config.get("chatgpt_base_url")
@@ -371,7 +371,7 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
         providers = config.get("model_providers") or {}
         if not isinstance(providers, dict) or providers.get("openai"):
             raise ExecutionError("a custom provider definition needs separate route evidence; no override is permitted")
-        resolved = rpc("thread/start", {"cwd": str(root), "ephemeral": True, "model": model,
+        resolved = session.rpc("thread/start", {"cwd": str(root), "ephemeral": True, "model": model,
                                         "allowProviderModelFallback": False, "sandbox": "read-only"})
         thread = resolved.get("thread", {})
         if (resolved.get("modelProvider") != "openai" or resolved.get("model") != model
@@ -412,55 +412,76 @@ def _configured_route(reader: Any, runtime_fd: int, runtime: dict[str, Any],
                         signal.signal(number, handler)
 
 
-def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
-                          environment: dict[str, str], root: Path, model: str) -> tuple[str, dict[str, Any]]:
-    """Create the persistent reviewer thread locally; never start a model turn.
+class _ReviewSession:
+    """One live app-server connection that created the reviewer thread.
 
-    The delegated review receipt's packet covers the reviewer session
-    digest, so the session must exist before preparation names it.
-    Creation applies the same route resolution as the route probe:
-    the existing subscription route and account are verified locally,
-    no provider or account override is permitted, and no model turn is
-    started. The returned thread has no turns; the dispatch below
-    resumes it with the prepared request as its first turn.
+    Codex 0.180.0 records a thread's rollout only when its first turn
+    is recorded, and refuses to resume a thread that has none, so the
+    thread created here cannot be handed to a second process for its
+    first turn. The connection therefore stays open for the whole
+    dispatch: preparation and the claim proceed while the process is
+    alive, and the first turn is submitted on this same connection by
+    _run_delegated_turn. Closing the session kills the process group;
+    a session whose turn was never submitted has started no model
+    turn, exactly as creation alone did before.
     """
-    if (_runtime_stat(os.fstat(runtime_fd)) != runtime["stat"]
-            or _runtime_stat(Path(runtime["path"]).stat(follow_symlinks=False)) != runtime["stat"]
-            or _account_identity(reader, environment["CODEX_HOME"]) != runtime["account_home"]):
-        raise ExecutionError("native runtime or original account changed before session creation")
-    process = None
-    selector = None
-    buffer = bytearray()
-    received = 0
-    next_id = 0
-    deadline = time.monotonic() + 30
-    old_handlers = {}
-    def interrupted(_number, _frame):
-        raise KeyboardInterrupt
-    def send(value):
-        process.stdin.write((json.dumps(value) + "\n").encode())
-        process.stdin.flush()
-    def rpc(method, params):
-        nonlocal next_id, received
-        request_id = f"{next_id}:{secrets.token_hex(16)}"
-        next_id += 1
-        send({"id": request_id, "method": method, "params": params})
-        while time.monotonic() < deadline and selector.get_map():
-            for key, _ in selector.select(max(0, min(0.5, deadline - time.monotonic()))):
+
+    def __init__(self, reader: Any, process: Any, selector: Any):
+        self.reader = reader
+        self.process = process
+        self.selector = selector
+        self.buffer = bytearray()
+        self.received = 0
+        self.next_id = 0
+        self.deadline = time.monotonic() + 30
+        self.thread_id: str | None = None
+        self.route: dict[str, Any] | None = None
+        self.handlers: dict[int, Any] = {}
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+        return False
+
+    def install_handlers(self) -> None:
+        def interrupted(_number, _frame):
+            raise KeyboardInterrupt
+        for number in (signal.SIGINT, signal.SIGTERM):
+            self.handlers[number] = signal.signal(number, interrupted)
+
+    def allocate_id(self) -> str:
+        request_id = f"{self.next_id}:{secrets.token_hex(16)}"
+        self.next_id += 1
+        return request_id
+
+    def send(self, value: Any) -> None:
+        self.process.stdin.write((json.dumps(value) + "\n").encode())
+        self.process.stdin.flush()
+
+    def rpc(self, method: str, params: Any) -> dict[str, Any]:
+        """One creation-phase request; configuration and account
+        responses stay transient and are never persisted."""
+        request_id = self.allocate_id()
+        self.send({"id": request_id, "method": method, "params": params})
+        while time.monotonic() < self.deadline and self.selector.get_map():
+            for key, _ in self.selector.select(max(0, min(0.5, self.deadline - time.monotonic()))):
                 chunk = os.read(key.fileobj.fileno(), 65536)
                 if not chunk:
-                    selector.unregister(key.fileobj)
+                    self.selector.unregister(key.fileobj)
                     continue
-                received += len(chunk)
-                if received > 1024 * 1024:
+                self.received += len(chunk)
+                if self.received > 1024 * 1024:
                     raise ExecutionError("native session metadata exceeds its byte bound")
                 if key.data == "stderr":
                     continue  # No full configuration, account body or diagnostic is persisted.
-                buffer.extend(chunk)
-                while b"\n" in buffer:
-                    line, _, remaining = buffer.partition(b"\n")
-                    buffer[:] = remaining
-                    value = reader.parse_record(bytes(line))
+                self.buffer.extend(chunk)
+                while b"\n" in self.buffer:
+                    line, _, remaining = self.buffer.partition(b"\n")
+                    self.buffer[:] = remaining
+                    value = self.reader.parse_record(bytes(line))
                     if "id" not in value:
                         if (isinstance(value.get("method"), str)
                                 and "result" not in value and "error" not in value):
@@ -473,6 +494,55 @@ def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
                         raise ExecutionError("native session metadata request was refused")
                     return value["result"]
         raise ExecutionError("native session metadata is unavailable within its deadline")
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        process, selector = self.process, self.selector
+        try:
+            if process is not None and process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+        finally:
+            try:
+                if selector is not None:
+                    selector.close()
+            finally:
+                try:
+                    if process is not None:
+                        for stream in (process.stdin, process.stdout, process.stderr):
+                            stream.close()
+                finally:
+                    for number, handler in self.handlers.items():
+                        signal.signal(number, handler)
+
+
+def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
+                          environment: dict[str, str], root: Path, model: str) -> _ReviewSession:
+    """Create the persistent reviewer thread on a connection that stays open.
+
+    The delegated review receipt's packet covers the reviewer session
+    digest, so the session must exist before preparation names it.
+    Creation applies the same route resolution as the route probe:
+    the existing subscription route and account are verified locally,
+    no provider or account override is permitted, and no model turn is
+    started. The returned session has no turns; dispatch keeps the
+    connection open and submits the prepared request as the thread's
+    first turn on it, because the current CLI records a thread's
+    rollout only when its first turn is recorded and refuses to resume
+    a thread that has none.
+    """
+    if (_runtime_stat(os.fstat(runtime_fd)) != runtime["stat"]
+            or _runtime_stat(Path(runtime["path"]).stat(follow_symlinks=False)) != runtime["stat"]
+            or _account_identity(reader, environment["CODEX_HOME"]) != runtime["account_home"]):
+        raise ExecutionError("native runtime or original account changed before session creation")
+    process = None
+    selector = None
+    session = None
     try:
         process = subprocess.Popen(
             [runtime["path"], "app-server", "--listen", "stdio://"],
@@ -480,13 +550,13 @@ def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
             cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, start_new_session=True, umask=0o077)
         selector = selectors.DefaultSelector()
-        for number in (signal.SIGINT, signal.SIGTERM):
-            old_handlers[number] = signal.signal(number, interrupted)
+        session = _ReviewSession(reader, process, selector)
+        session.install_handlers()
         for stream, name in ((process.stdout, "stdout"), (process.stderr, "stderr")):
             os.set_blocking(stream.fileno(), False)
             selector.register(stream, selectors.EVENT_READ, name)
-        rpc("initialize", {"clientInfo": {"name": "project-native-trial-session", "version": "1"},
-                           "capabilities": {"experimentalApi": True}})
+        session.rpc("initialize", {"clientInfo": {"name": "project-native-trial-session", "version": "1"},
+                                   "capabilities": {"experimentalApi": True}})
         send({"method": "initialized"})
         config = rpc("config/read", {"includeLayers": False, "cwd": str(root)}).get("config")
         if not isinstance(config, dict) or config.get("model_provider") not in (None, "openai"):
@@ -507,38 +577,26 @@ def _start_review_session(reader: Any, runtime_fd: int, runtime: dict[str, Any],
                 or thread.get("modelProvider") != "openai" or thread.get("ephemeral") is not False
                 or thread.get("turns") != [] or not isinstance(thread_id, str) or not thread_id):
             raise ExecutionError("native session creation changed the route, model or persistent contract")
-        authentication = rpc("account/read", {"refreshToken": False})
+        authentication = session.rpc("account/read", {"refreshToken": False})
         account = authentication.get("account")
         if (not isinstance(account, dict) or account.get("type") != "chatgpt"
                 or authentication.get("requiresOpenaiAuth") is not True):
             raise ExecutionError("the existing subscription account route is not established")
-        return thread_id, {"provider_id": "openai", "declared_provider_id": config.get("model_provider"),
-                           "model_metadata": model, "account_type": "chatgpt",
-                           "endpoint_digest": reader.digest(endpoint.encode("utf-8")),
-                           "account_metadata_digest": reader.digest(reader.canonical(account)),
-                           "model_turns_started": 0, "ephemeral": False}
+        session.thread_id = thread_id
+        session.route = {"provider_id": "openai", "declared_provider_id": config.get("model_provider"),
+                         "model_metadata": model, "account_type": "chatgpt",
+                         "endpoint_digest": reader.digest(endpoint.encode("utf-8")),
+                         "account_metadata_digest": reader.digest(reader.canonical(account)),
+                         "model_turns_started": 0, "ephemeral": False}
+        return session
     except (OSError, ValueError, reader.AuthorityError) as error:
+        if session is not None:
+            session.close()
         raise ExecutionError("native session metadata is unavailable; no model request was sent") from error
-    finally:
-        try:
-            if process is not None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait(timeout=5)
-        finally:
-            try:
-                if selector is not None:
-                    selector.close()
-            finally:
-                try:
-                    if process is not None:
-                        for stream in (process.stdin, process.stdout, process.stderr):
-                            stream.close()
-                finally:
-                    for number, handler in old_handlers.items():
-                        signal.signal(number, handler)
+    except BaseException:
+        if session is not None:
+            session.close()
+        raise
 
 
 def _claim_record(controller: Any, state: dict[str, Any], record: dict[str, Any], directory: Path):
